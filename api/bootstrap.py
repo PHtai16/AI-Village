@@ -212,7 +212,7 @@ def build_application_container(
         )
     evaluator = PolicyEvaluator(
         rules=build_default_policy_rules(),
-        registered_tools=tool_registry.list_tool_ids(),
+        registered_tools=sorted(tool_registry.registered_tool_ids()),
     )
     permission_manager = PermissionManager(
         evaluator=evaluator,
@@ -225,7 +225,7 @@ def build_application_container(
     agent_registry = AgentRegistryService(
         repository=store.agents,
         permission_manager=permission_manager,
-        registered_tools=tool_registry.list_tool_ids(),
+        registered_tools=sorted(tool_registry.registered_tool_ids()),
     )
 
     tool_runtime = ovr.tool_runtime or ToolRuntime(
@@ -238,20 +238,21 @@ def build_application_container(
 
     cred_resolver = ovr.credential_resolver or EnvCredentialResolver()
     engine_registry = ovr.engine_registry or EngineRegistry()
-    if engine_registry.get("antigravity_cli") is None and ovr.engine_registry is None:
-        engine_registry.register_adapter(AntigravityEngineAdapter(), set_default_for_provider=True)
-    if engine_registry.get("google_gemini_api") is None and ovr.engine_registry is None:
-        engine_registry.register_adapter(
-            GoogleGeminiAdapter(credential_resolver=cred_resolver),
-            set_default_for_provider=True,
-        )
+    if ovr.engine_registry is None:
+        if engine_registry.get_adapter("antigravity_cli") is None:
+            engine_registry.register_adapter(AntigravityEngineAdapter(), set_default_for_provider=True)
+        if engine_registry.get_adapter("google_gemini_api") is None:
+            engine_registry.register_adapter(
+                GoogleGeminiAdapter(credential_resolver=cred_resolver),
+                set_default_for_provider=True,
+            )
     for extra in ovr.extra_adapters:
         engine_registry.register_adapter(extra, set_default_for_provider=True)
 
     provider_manager = ProviderManagementService(
         engine_registry=engine_registry,
         credential_resolver=cred_resolver,
-        connection_store=store,
+        connection_store=store.metadata,
     )
     provider_manager.hydrate_from_store()
 
@@ -277,8 +278,8 @@ def build_application_container(
         default_conns = conns_to_seed
 
     for conn_ref in default_conns:
-        if store.get_engine_connection(conn_ref.provider_id, conn_ref.connection_id) is None:
-            provider_manager.register_connection(conn_ref, persist=True)
+        if store.metadata.get_engine_connection(conn_ref.provider_id, conn_ref.connection_id) is None:
+            provider_manager.register_and_persist_connection(conn_ref)
         elif engine_registry.connections.get(conn_ref.connection_id) is None:
             engine_registry.connections.register(conn_ref)
 
@@ -325,7 +326,7 @@ def build_application_container(
     )
 
     known_providers = sorted(
-        {a.provider_id for a in engine_registry.list_adapters()} | {config.default_provider_id}
+        {a["provider_id"] for a in engine_registry.list_adapters()} | {config.default_provider_id}
     )
     allowed_conns = sorted(c.connection_id for c in engine_registry.connections.list_connections())
 
@@ -337,7 +338,7 @@ def build_application_container(
         engine_registry=engine_registry,
         allowed_providers=known_providers,
         allowed_connections=allowed_conns,
-        registered_tools=tool_registry.list_tool_ids(),
+        registered_tools=sorted(tool_registry.registered_tool_ids()),
     )
     team_builder = DynamicTeamBuilderService(
         team_repo=store.teams,
@@ -346,7 +347,7 @@ def build_application_container(
         permission_manager=permission_manager,
         allowed_providers=known_providers,
         allowed_connections=allowed_conns,
-        registered_tools=tool_registry.list_tool_ids(),
+        registered_tools=sorted(tool_registry.registered_tool_ids()),
         department_manifests=dept_manifests or None,
     )
     worker_sessions = WorkerSessionLifecycleService(
@@ -413,21 +414,6 @@ def build_application_container(
         artifact_vault=artifact_vault,
         knowledge_vault=evidence_vault,
     )
-    process_service = ProcessDepartmentService(
-        permission_manager=permission_manager,
-        journal=store.events,
-        history_reader=store.process,
-        retrospective_repo=store.process,
-        improvement_repo=store.process,
-        skill_catalog=store.skills,
-    )
-    temp_executor = ManagedTempCleanupExecutor(config.managed_temp_root)
-    cleanup_service = PostTaskCleanupService(
-        permission_manager=permission_manager,
-        cleanup_repository=store.cleanup,
-        temp_executor=temp_executor,
-        retrospective_compiler=process_service if ovr.retrospective_compiler_on_cleanup else None,
-    )
     skills_root = config.runtime_dir / "skills"
     skills_root.mkdir(parents=True, exist_ok=True)
     skill_service = SkillLifecycleService(
@@ -437,6 +423,21 @@ def build_application_container(
         journal=store.events,
         improvement_repo=store.process,
         retrospective_repo=store.process,
+    )
+    process_service = ProcessDepartmentService(
+        permission_manager=permission_manager,
+        journal=store.events,
+        history_reader=store.process,
+        retrospective_repo=store.process,
+        improvement_repo=store.process,
+        skill_catalog=skill_service,
+    )
+    temp_executor = ManagedTempCleanupExecutor(config.managed_temp_root)
+    cleanup_service = PostTaskCleanupService(
+        permission_manager=permission_manager,
+        cleanup_repository=store.cleanup,
+        temp_executor=temp_executor,
+        retrospective_compiler=process_service if ovr.retrospective_compiler_on_cleanup else None,
     )
 
     process_reconciler = ProcessLearningReconciler(

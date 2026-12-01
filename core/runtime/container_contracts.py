@@ -24,7 +24,7 @@ class ApplicationConfig(BaseModel):
     runtime_dir: Path
     agents_dir: Path | None = None
     default_provider_id: SnakeId = "antigravity"
-    default_connection_id: SnakeId = "antigravity_default"
+    default_connection_id: SnakeId = "default_antigravity"
     default_model_id: str | None = Field(default=None, min_length=1, max_length=128)
     default_lease_ttl_seconds: int = Field(default=300, ge=5, le=86400)
     default_step_timeout_seconds: float = Field(default=120.0, gt=0.0, le=600.0)

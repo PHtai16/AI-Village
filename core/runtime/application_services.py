@@ -270,12 +270,11 @@ class ApplicationReadService:
             limit=query.limit,
         )
         timeline = project_activity_timeline(entries)
-        next_seq = timeline[-1].sequence_number if timeline else None
         return TaskTimelineDTO(
             task_id=query.task_id,
-            entries=timeline,
-            total_entries=len(timeline),
-            next_sequence_number=next_seq,
+            entries=timeline.entries,
+            total_entries=timeline.total_returned,
+            next_sequence_number=timeline.last_sequence,
         )
 
     def get_run(self, query: GetRunQuery) -> RunDetailDTO:
@@ -388,7 +387,7 @@ class ApplicationReadService:
                 actual_cost_usd=e.actual_cost_usd,
                 token_usage_status=e.token_usage_status,
                 cost_source=e.cost_source,
-                timestamp=e.timestamp,
+                timestamp=e.recorded_at,
             )
             for e in entries
         ]
@@ -438,19 +437,26 @@ class ApplicationReadService:
 
     def get_qa_result(self, query: GetQaResultQuery) -> QaResultDTO:
         """Assemble independent QA verification verdicts and evidence records for a Task."""
-        bundle = self._evidence_vault.inspect_for_qa(
-            task_id=query.task_id,
+        ts = _now(query.timestamp)
+        self._authorize_read(query.auth_context, "task.read", f"task:{query.task_id}:qa", task_id=query.task_id)
+        artifacts = self._artifact_vault.list_artifacts(
             auth_context=query.auth_context,
-            timestamp=_now(query.timestamp),
+            timestamp=ts,
+            task_id=query.task_id,
         )
-        verified_ids = [a.artifact_id for a in bundle.artifacts if a.verification_status == "VERIFIED_PASS"]
-        failed_ids = [a.artifact_id for a in bundle.artifacts if a.verification_status == "VERIFIED_FAIL"]
+        evidence_records = self._evidence_vault.list_evidence(
+            auth_context=query.auth_context,
+            timestamp=ts,
+            task_id=query.task_id,
+        )
+        verified_ids = [a.artifact_id for a in artifacts if a.verification_status == "VERIFIED_PASS"]
+        failed_ids = [a.artifact_id for a in artifacts if a.verification_status == "VERIFIED_FAIL"]
 
         if failed_ids:
             verdict = "VERIFIED_FAIL"
-        elif verified_ids and len(verified_ids) == len(bundle.artifacts):
+        elif verified_ids and len(verified_ids) == len(artifacts):
             verdict = "VERIFIED_PASS"
-        elif any(e.evidence_kind == "qa_log" and "VERIFIED_FAIL" in e.summary for e in bundle.evidence_records):
+        elif any(e.evidence_kind == "qa_log" and "VERIFIED_FAIL" in e.summary for e in evidence_records):
             verdict = "VERIFIED_FAIL"
         else:
             verdict = "UNVERIFIED"
@@ -469,7 +475,7 @@ class ApplicationReadService:
                 summary=ev.summary,
                 created_at=ev.created_at,
             )
-            for ev in bundle.evidence_records
+            for ev in evidence_records
         ]
         return QaResultDTO(
             task_id=query.task_id,

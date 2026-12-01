@@ -82,6 +82,9 @@ _REDACTED_KEY_SENTINEL = "[REDACTED_KEY_VALUE]"
 def _is_sensitive_key(key: str) -> bool:
     """Return True if a dictionary key name denotes a credential, secret, or auth token."""
     lowered = key.strip().lower()
+    if lowered in {"fencing_token", "expected_fencing_token", "actual_fencing_token"}:
+        # Monotonic integer concurrency fencing epochs are non-secret counters (unlike owner_token).
+        return False
     if any(frag in lowered for frag in _FORBIDDEN_KEY_FRAGMENTS):
         return True
     return lowered == "token" or lowered.endswith("_token")

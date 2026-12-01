@@ -94,13 +94,14 @@ logger = logging.getLogger(__name__)
 
 def _resolve_step_workspace_scope(task_id: str, step: PlanStepSpec) -> str:
     """Resolve safe relative workspace scope consistent with pinned write patterns."""
-    if step.allowed_write_paths:
-        parent = PurePosixPath(step.allowed_write_paths[0]).parent.as_posix()
-        return parent if parent else "."
-    if step.expected_outputs:
-        parent = PurePosixPath(step.expected_outputs[0]).parent.as_posix()
-        if parent and parent != ".":
-            return parent
+    candidates = list(step.allowed_write_paths) + list(step.expected_outputs)
+    for raw in candidates:
+        expanded = raw.replace("{task_id}", task_id).strip().lstrip("./").replace("\\", "/")
+        if "*" in expanded:
+            prefix = expanded.split("*", 1)[0].rstrip("/")
+            return prefix if prefix else f"workspace/{task_id}/outputs"
+        if expanded:
+            return expanded
     return f"workspace/{task_id}/outputs"
 
 
@@ -529,7 +530,7 @@ class ApplicationCoordinator:
                 for idx, s in enumerate(request.steps)
             ]
 
-        req_outputs = list(request.required_outputs)
+        req_outputs = [item.replace("{task_id}", task.task_id) for item in request.required_outputs]
         if not req_outputs and not step_specs:
             req_outputs = [f"workspace/{task.task_id}/outputs/result.md"]
         criteria = list(request.acceptance_criteria or task.acceptance_criteria)
@@ -878,7 +879,7 @@ class ApplicationCoordinator:
                 assigned_task_ids=[task.task_id],
             )
             ts3 = self._next_ts(floor=ts2)
-            acked, pkg = self._handoffs.acknowledge_handoff(
+            acked = self._handoffs.acknowledge_handoff(
                 HandoffAcknowledgeRequest(
                     handoff_id=delivered.handoff.handoff_id,
                     actor_id=target_agent_id,
@@ -889,7 +890,6 @@ class ApplicationCoordinator:
                     correlation_id=corr_id,
                 )
             )
-            packages.append(pkg)
             handoff_ids.append(acked.handoff.handoff_id)
         return packages, handoff_ids
 
@@ -935,7 +935,7 @@ class ApplicationCoordinator:
                 reason=error_message or f"Pipeline reached {target_run_status}.",
                 error_reference=err_ref,
                 confirmed_cancelled=(target_run_status == "CANCELLED"),
-                cancellation_source="handle_signal" if target_run_status == "CANCELLED" else None,
+                cancellation_source="core_runtime" if target_run_status == "CANCELLED" else None,
             )
             ctx = TransitionContext(
                 actor_id=auth_context.actor_id,
@@ -1060,31 +1060,60 @@ class ApplicationCoordinator:
 
         # Step 19: Post-terminal safe cleanup strictly AFTER terminalization
         cleanup_ts = self._next_ts(floor=ts)
-        cleanup_out = self._cleanup.cleanup_and_handoff(
-            PostTaskCleanupRequest(
-                task_id=task_id,
-                run_id=run_id,
-                temp_targets=request.temp_targets,
-                preserve_paths=request.preserve_paths,
-                force_partial_on_failed_run=True,
-                deliver_to_process=request.deliver_to_process_on_cleanup,
-                idempotency_key=f"cleanup:{task_id}:{run_id}",
-                note=f"Post-terminal cleanup for run '{run_id}' ({target_run_status}).",
-                timestamp=cleanup_ts,
+        existing_cleanup = next(
+            (
+                rec
+                for rec in self._cleanup.list_cleanups_for_task(
+                    task_id, auth_context=auth_context, timestamp=cleanup_ts
+                )
+                if rec.run_id == run_id
             ),
-            auth_context=auth_context,
+            None,
         )
+        if existing_cleanup is not None:
+            cleanup_id = existing_cleanup.cleanup_id
+            cleanup_status = existing_cleanup.cleanup_status
+            handoff_obj = (
+                self._cleanup.get_handoff_for_task(
+                    task_id,
+                    run_id=run_id,
+                    auth_context=auth_context,
+                    timestamp=self._next_ts(floor=cleanup_ts),
+                )
+                if existing_cleanup.handoff_id is not None
+                else None
+            )
+        else:
+            cleanup_out = self._cleanup.cleanup_and_handoff(
+                PostTaskCleanupRequest(
+                    task_id=task_id,
+                    run_id=run_id,
+                    temp_targets=request.temp_targets,
+                    preserve_paths=request.preserve_paths,
+                    force_partial_on_failed_run=True,
+                    deliver_to_process=request.deliver_to_process_on_cleanup,
+                    idempotency_key=f"cleanup:{task_id}:{run_id}",
+                    note=f"Post-terminal cleanup for run '{run_id}' ({target_run_status}).",
+                    timestamp=cleanup_ts,
+                ),
+                auth_context=auth_context,
+            )
+            cleanup_id = cleanup_out.cleanup.cleanup_id
+            cleanup_status = cleanup_out.cleanup.cleanup_status
+            handoff_obj = cleanup_out.handoff
 
-        retro_id = cleanup_out.handoff.retrospective_id
-        handoff_status = cleanup_out.handoff.handoff_status
+        handoff_id = handoff_obj.handoff_id if handoff_obj is not None else None
+        handoff_status = handoff_obj.handoff_status if handoff_obj is not None else None
+        retro_id = handoff_obj.retrospective_id if handoff_obj is not None else None
         # Step 20: Process learning handoff reconciler
         if (
             request.auto_reconcile_process_handoff
             and self._process_reconciler is not None
-            and cleanup_out.handoff.handoff_status == "PENDING_PROCESS_LINK"
+            and handoff_obj is not None
+            and handoff_obj.handoff_status == "PENDING_PROCESS_LINK"
         ):
             rec_item = self._process_reconciler.reconcile_handoff(
-                cleanup_out.handoff.handoff_id,
+                handoff_obj.handoff_id,
                 auth_context=auth_context,
                 timestamp=self._next_ts(floor=cleanup_ts),
             )
@@ -1097,9 +1126,9 @@ class ApplicationCoordinator:
         return (
             latest_t.status if latest_t else target_task_status,  # type: ignore[return-value]
             latest_r.status if latest_r else target_run_status,
-            cleanup_out.cleanup.cleanup_id,
-            cleanup_out.cleanup.cleanup_status,
-            cleanup_out.handoff.handoff_id,
+            cleanup_id,
+            cleanup_status,
+            handoff_id,
             handoff_status,
             retro_id,
         )
@@ -1188,6 +1217,8 @@ class ApplicationCoordinator:
             auth_context=request.auth_context,
             lease_ttl_seconds=request.lease_ttl_seconds,
             connection_filter=request.connection_id,
+            task_filter=task.task_id,
+            run_filter=pending_run.run_id,
         )
         if reserve_res.lease is None:
             stored_t = self._tasks.get_stored_task(task.task_id)
@@ -1449,8 +1480,14 @@ class ApplicationCoordinator:
 
                 preflight = self._worker_sessions.run_execution_preflight(worker_req)
                 if not preflight.allowed:
-                    blocked_code = preflight.blocked_reason_code or "WORKER_PREFLIGHT_BLOCKED"
-                    cls_err = classify_runtime_error(error_code=blocked_code, message=preflight.summary)
+                    blocked_code = (
+                        preflight.blocking_codes[0]
+                        if preflight.blocking_codes
+                        else "WORKER_PREFLIGHT_BLOCKED"
+                    )
+                    failed_msgs = [c.message for c in preflight.checks if not c.passed]
+                    blocked_msg = "; ".join(failed_msgs) or f"Worker preflight blocked ({blocked_code})."
+                    cls_err = classify_runtime_error(error_code=blocked_code, message=blocked_msg)
                     target_task_status = cls_err.target_task_status
                     target_run_status = cls_err.target_run_status
                     failure_code = cls_err.error_code
@@ -1498,7 +1535,7 @@ class ApplicationCoordinator:
                 for attempt in range(request.max_retries + 1):
                     att_ts = self._next_ts()
                     att_req = (
-                        worker_req
+                        worker_req.model_copy(update={"timestamp": att_ts})
                         if attempt == 0
                         else worker_req.model_copy(
                             update={
@@ -1508,11 +1545,28 @@ class ApplicationCoordinator:
                             }
                         )
                     )
-                    outcome = self._worker_sessions.execute_worker_step(
-                        att_req,
-                        execution_handle=owned_handle,
-                        handoff_packages=handoff_pkgs,
-                    )
+                    with self._handle_lock:
+                        prev_handle = self._active_handles.get(pending_run.run_id)
+                        if prev_handle is not None and prev_handle.cancel_event.is_set():
+                            target_task_status = "CANCELLED"
+                            target_run_status = "CANCELLED"
+                            failure_code = "CANCEL_CONFIRMED"
+                            failure_msg = "Execution cancelled before step attempt."
+                            break
+                        step_handle = CoordinatorOwnedHandle(
+                            execution_id=f"exec-{pending_run.run_id}-s{idx}-a{attempt}",
+                            owner_token=lease.owner_token,
+                        )
+                        self._active_handles[pending_run.run_id] = step_handle
+                        owned_handle = step_handle
+                    try:
+                        outcome = self._worker_sessions.execute_worker_step(
+                            att_req,
+                            execution_handle=step_handle,
+                            handoff_packages=handoff_pkgs,
+                        )
+                    finally:
+                        step_handle.mark_finished()
                     usage_ts = self._next_ts(floor=att_ts)
                     ledger_id = self._record_step_usage_immediately(
                         task=task,
@@ -1635,7 +1689,15 @@ class ApplicationCoordinator:
         # If interrupted concurrently into PAUSE/BLOCKED/CANCELLED, return without overwriting
         current_t = self._tasks.get_task(task.task_id)
         current_r = self._runs.get_run(pending_run.run_id)
-        if current_t is not None and current_t.status == "BLOCKED" and failure_code == "INTERRUPTED_BY_OPERATOR":
+        if current_t is not None and (
+            (current_t.status == "BLOCKED" and failure_code == "INTERRUPTED_BY_OPERATOR")
+            or current_t.status == "CANCELLED"
+        ):
+            cleanups = self._cleanup.list_cleanups_for_task(
+                task.task_id,
+                auth_context=request.auth_context,
+                timestamp=self._next_ts(),
+            )
             return PipelineExecutionResult(
                 task_id=task.task_id,
                 run_id=pending_run.run_id,
@@ -1647,10 +1709,12 @@ class ApplicationCoordinator:
                 fencing_token=lease.fencing_token,
                 task_status=current_t.status,
                 run_status=current_r.status if current_r else None,
+                cleanup_id=cleanups[-1].cleanup_id if cleanups else None,
+                cleanup_status=cleanups[-1].cleanup_status if cleanups else None,
                 artifact_ids=list(current_t.artifact_ids),
                 step_results=step_summaries,
                 telemetry=current_r.telemetry if current_r else None,
-                error_code=failure_code,
+                error_code=failure_code or ("CANCEL_CONFIRMED" if current_t.status == "CANCELLED" else None),
                 error_message=failure_msg,
                 correlation_id=corr_id,
             )
@@ -1682,13 +1746,6 @@ class ApplicationCoordinator:
                     ),
                     auth_context=verifier_ctx,
                 )
-                self._artifact_vault.verify_artifact(
-                    aid,
-                    verification_status=verdict.verification_status,
-                    evidence_reference=verdict.evidence_id or f"qa:{verdict.audit_event_id}",
-                    auth_context=verifier_ctx,
-                    timestamp=self._next_ts(floor=qa_ts),
-                )
                 primary_evidence_id = primary_evidence_id or verdict.evidence_id
                 if verdict.verification_status != "VERIFIED_PASS":
                     all_passed = False
@@ -1717,11 +1774,12 @@ class ApplicationCoordinator:
                 checklist_items = updated_checklist
                 qa_evidence = QaVerificationEvidence(
                     evidence_id=primary_evidence_id or new_evidence_id(),
+                    verifier_source="independent_qa",
                     verifier_actor_id=verifier_ctx.actor_id,
-                    verifier_actor_kind="qa_verifier",
                     verification_status="VERIFIED_PASS",
+                    verified_at=chk_ts,
                     artifact_ids=[aid for aid, _ in produced_artifacts],
-                    notes="Independent QA passed across all deliverables.",
+                    summary="Independent QA passed across all deliverables.",
                 )
 
                 # Step 16: Compile MasterDeliverySummary
@@ -2119,7 +2177,7 @@ class ApplicationCoordinator:
                     wait=request.wait_for_exit,
                     wait_timeout=request.wait_timeout_seconds,
                 )
-                cancel_confirmed = cancel_res.confirmed_cancelled
+                cancel_confirmed = cancel_res.cancel_confirmed
             else:
                 cancel_confirmed = True
 
@@ -2160,7 +2218,7 @@ class ApplicationCoordinator:
                             run_id=run_id,
                             reason=request.reason,
                             confirmed_cancelled=True,
-                            cancellation_source="handle_signal",
+                            cancellation_source="core_runtime",
                         ),
                     ),
                     expected_task_version=ref_t.version,
@@ -2192,7 +2250,7 @@ class ApplicationCoordinator:
                         source="operator",
                         reason=request.reason,
                         confirmed_cancelled=True,
-                        cancellation_source="operator_request",
+                        cancellation_source="operator_confirmed_idle",
                     ),
                 ),
                 expected_task_version=stored_task.version,
@@ -2215,7 +2273,7 @@ class ApplicationCoordinator:
                 run_id=run_id,
                 force_partial_on_failed_run=True,
                 deliver_to_process=False,
-                idempotency_key=f"cleanup:cancel:{task_id}:{run_id or 'none'}",
+                idempotency_key=f"cleanup:{task_id}:{run_id or 'none'}",
                 note=f"Post-cancel safe cleanup: {request.reason}",
                 timestamp=self._next_ts(floor=ts),
             ),

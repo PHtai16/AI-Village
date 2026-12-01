@@ -404,6 +404,8 @@ class ExecutionSchedulerService:
         auth_context: TrustedAuthContext,
         lease_ttl_seconds: int = 120,
         connection_filter: str | None = None,
+        task_filter: str | None = None,
+        run_filter: str | None = None,
         expire_stale_first: bool = True,
     ) -> ExecutionReservationResult:
         """Atomically reserve at most one execution slot enforcing concurrency, rate, quota & fairness."""
@@ -457,6 +459,10 @@ class ExecutionSchedulerService:
 
             for entry in candidates:
                 if connection_filter is not None and entry.connection_id != connection_filter:
+                    continue
+                if task_filter is not None and entry.task_id != task_filter:
+                    continue
+                if run_filter is not None and entry.run_id != run_filter:
                     continue
                 if entry.assigned_worker_id is not None and entry.assigned_worker_id != worker_id:
                     continue

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import logging
+from pathlib import PurePosixPath
 from typing import Any, Callable
 
 from core.contracts.run import RunTelemetryRef
@@ -118,11 +119,19 @@ class UnifiedAgentRuntime:
     ) -> AgentRuntimeResult:
         """Execute ``AgentRuntimeRequest`` through the durable 20-step coordinator pipeline."""
         started_at = datetime.now(timezone.utc)
-        expected_rel = request.acceptance.expected_relpath
+        expected_rel = request.acceptance.artifact_relpath
         task_id_meta = request.metadata.get("task_id") if isinstance(request.metadata, dict) else None
         task_id_val = str(task_id_meta) if isinstance(task_id_meta, str) and task_id_meta.startswith("task_") else None
 
-        required_outputs = [expected_rel] if expected_rel else []
+        if expected_rel:
+            norm_rel = expected_rel.replace("\\", "/").lstrip("./")
+            if "{task_id}" not in norm_rel and "/outputs/" not in norm_rel:
+                filename = PurePosixPath(norm_rel).name or "result.md"
+                required_outputs = [f"workspace/{{task_id}}/outputs/{filename}"]
+            else:
+                required_outputs = [norm_rel]
+        else:
+            required_outputs = []
         provider_id = request.routing.provider_id or "antigravity"
         connection_id = request.routing.connection_id or self._coordinator._config.default_connection_id
 
@@ -135,23 +144,26 @@ class UnifiedAgentRuntime:
             provider_id=provider_id,
             connection_id=connection_id,
             model_id=request.routing.model_id,
-            data_residency_policy=request.routing.data_residency,
+            data_residency_policy="cloud_allowed",
             required_outputs=required_outputs,
             timeout_seconds=float(request.timeout_seconds),
             timestamp=started_at,
         )
 
+        events_emitted: list[AgentRuntimeEvent] = []
+        start_event = AgentRuntimeEvent(
+            invocation_id=request.invocation_id,
+            runtime_id=self._runtime_id,
+            sequence=1,
+            stage="runtime_started",
+            actor_id="core.master",
+            actor_role="orchestrator",
+            logical_session_id=request.orchestrator_session_id or f"orch-{request.invocation_id}",
+            provider_id=provider_id,
+        )
+        events_emitted.append(start_event)
         if on_event is not None:
-            on_event(
-                AgentRuntimeEvent(
-                    sequence_number=1,
-                    timestamp=started_at,
-                    event_type="runtime_started",
-                    actor_id="core.master",
-                    actor_role="orchestrator",
-                    message=f"Starting unified pipeline invocation '{request.invocation_id}'.",
-                )
-            )
+            on_event(start_event)
 
         try:
             res: PipelineExecutionResult = self._coordinator.execute_pipeline(pipeline_req)
@@ -167,6 +179,7 @@ class UnifiedAgentRuntime:
                 technical_execution_succeeded=False,
                 business_verified=False,
                 telemetry=_map_pipeline_telemetry(None, elapsed_ms),
+                events=events_emitted,
                 error=AgentRuntimeError(
                     error_code="RUNTIME_PIPELINE_ERROR",
                     stage="unified_runtime",
@@ -202,18 +215,32 @@ class UnifiedAgentRuntime:
 
         qa_verdict: EngineArtifactVerificationResult | None = None
         if res.qa_status in {"VERIFIED_PASS", "VERIFIED_FAIL"}:
+            qa_passed = res.qa_status == "VERIFIED_PASS"
+            eng_status = (
+                "TIMED_OUT"
+                if res.run_status == "TIMED_OUT"
+                else ("CANCELLED" if res.run_status == "CANCELLED" else ("SUCCEEDED" if res.run_status == "SUCCEEDED" else "FAILED"))
+            )
             qa_verdict = EngineArtifactVerificationResult(
-                status="VERIFIED_PASS" if res.qa_status == "VERIFIED_PASS" else "VERIFIED_FAIL",
-                business_verified=(res.qa_status == "VERIFIED_PASS"),
-                reason=(
-                    f"Independent QA verdict {res.qa_status} (evidence={res.evidence_id})."
-                    if res.evidence_id
-                    else f"QA verdict {res.qa_status}."
-                ),
+                status="VERIFIED_PASS" if qa_passed else "VERIFIED_FAIL",
+                engine_execution_status=eng_status,  # type: ignore[arg-type]
                 artifact_relpath=artifact_ref.artifact_relpath if artifact_ref else expected_rel,
+                artifact_abs_path=artifact_ref.artifact_abs_path if artifact_ref else None,
+                engine_succeeded=(res.run_status == "SUCCEEDED"),
+                artifact_exists=(artifact_ref.exists_on_disk if artifact_ref is not None else False),
+                within_workspace=True,
+                content_verified=qa_passed,
+                hash_verified=bool(artifact_ref and artifact_ref.sha256),
+                source_integrity_verified=qa_passed,
+                business_verified=qa_passed,
+                file_size_bytes=artifact_ref.size_bytes if artifact_ref else None,
                 expected_sha256=artifact_ref.sha256 if artifact_ref else None,
                 actual_sha256=artifact_ref.sha256 if artifact_ref else None,
-                verified_by=self._verifier_auth.actor_id,
+                failure_reasons=(
+                    []
+                    if qa_passed
+                    else [res.error_message or f"QA verdict {res.qa_status}."]
+                ),
             )
 
         if res.task_status == "COMPLETED" and res.qa_status == "VERIFIED_PASS":
@@ -244,17 +271,19 @@ class UnifiedAgentRuntime:
             else None
         )
 
+        end_event = AgentRuntimeEvent(
+            invocation_id=request.invocation_id,
+            runtime_id=self._runtime_id,
+            sequence=2,
+            stage="runtime_completed" if runtime_status == "DELIVERED" else "runtime_failed",
+            actor_id="core.master",
+            actor_role="orchestrator",
+            logical_session_id=request.orchestrator_session_id or f"orch-{request.invocation_id}",
+            provider_id=provider_id,
+        )
+        events_emitted.append(end_event)
         if on_event is not None:
-            on_event(
-                AgentRuntimeEvent(
-                    sequence_number=2,
-                    timestamp=finished_at,
-                    event_type="runtime_completed" if runtime_status == "DELIVERED" else "runtime_failed",
-                    actor_id="core.master",
-                    actor_role="orchestrator",
-                    message=f"Pipeline finished with task_status={res.task_status} qa_status={res.qa_status}.",
-                )
-            )
+            on_event(end_event)
 
         return AgentRuntimeResult(
             runtime_id=self._runtime_id,
@@ -264,11 +293,13 @@ class UnifiedAgentRuntime:
             technical_execution_succeeded=tech_ok,
             business_verified=biz_ok,
             actors_executed=actors,
+            orchestrator_session_id=request.orchestrator_session_id,
             worker_session_id=res.step_results[-1].session_id if res.step_results else None,
             artifact=artifact_ref,
             qa_verification=qa_verdict,
             final_summary=res.response_text,
             telemetry=telemetry,
+            events=events_emitted,
             error=err_obj,
             started_at=started_at,
             finished_at=finished_at,

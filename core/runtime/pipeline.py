@@ -92,7 +92,7 @@ class PipelineExecutionRequest(BaseModel):
     auth_context: TrustedAuthContext
     verifier_auth_context: TrustedAuthContext | None = None
     provider_id: SnakeId = "antigravity"
-    connection_id: SnakeId = "antigravity_default"
+    connection_id: SnakeId = "default_antigravity"
     model_id: str | None = Field(default=None, min_length=1, max_length=128)
     data_residency_policy: DataResidencyPolicy = "cloud_allowed"
     acceptance_criteria: list[str] = Field(default_factory=list, max_length=50)
@@ -113,7 +113,7 @@ class PipelineExecutionRequest(BaseModel):
     qa_sandbox_passed: bool | None = True
     qa_verified_checks: list[str] = Field(default_factory=list, max_length=32)
     auto_reconcile_process_handoff: bool = True
-    deliver_to_process_on_cleanup: bool = False
+    deliver_to_process_on_cleanup: bool = True
     temp_targets: list[TempCleanupTarget] = Field(default_factory=list, max_length=256)
     preserve_paths: list[str] = Field(default_factory=list, max_length=256)
     timestamp: datetime | None = None
@@ -310,17 +310,19 @@ class CoordinatorOwnedHandle:
         """Stop owned execution cleanly when presented with matching ``owner_token``."""
         if owner_token != self._owner_token:
             return HandleTerminationOutcome(
-                confirmed_cancelled=False,
-                still_running=self.is_running(),
-                pid=self._pid,
-                detail="OWNERSHIP_REJECTED: handle owner_token mismatch.",
+                execution_id=self._execution_id,
+                confirmed_stopped=False,
+                already_terminal=False,
+                terminal_status="STILL_RUNNING" if self.is_running() else "CANCELLED",
+                mechanism="ownership_rejected",
+                message="OWNERSHIP_REJECTED: handle owner_token mismatch.",
             )
 
         self._cancel_event.set()
         if self._cancel_callback is not None:
             cb_outcome = self._cancel_callback()
             if cb_outcome is not None:
-                if cb_outcome.confirmed_cancelled:
+                if cb_outcome.confirmed_stopped:
                     with self._lock:
                         self._running = False
                         self._stopped_event.set()
@@ -332,12 +334,12 @@ class CoordinatorOwnedHandle:
         if wait:
             self._stopped_event.wait(timeout=max(0.05, timeout_seconds))
         return HandleTerminationOutcome(
-            confirmed_cancelled=True,
-            still_running=False,
-            pid=self._pid,
-            cancellation_source="process_exit" if self._pid is not None else "handle_signal",
-            terminated_at=datetime.now(timezone.utc),
-            detail="Execution handle signaled and stopped cleanly.",
+            execution_id=self._execution_id,
+            confirmed_stopped=True,
+            already_terminal=False,
+            terminal_status="CANCELLED",
+            mechanism="handle_signal",
+            message="Execution handle signaled and stopped cleanly.",
         )
 
     def wait_for_exit(self, *, timeout_seconds: float = 5.0) -> HandleTerminationOutcome:
@@ -345,12 +347,12 @@ class CoordinatorOwnedHandle:
         exited = self._stopped_event.wait(timeout=max(0.05, timeout_seconds))
         running_now = self.is_running()
         return HandleTerminationOutcome(
-            confirmed_cancelled=exited and not running_now,
-            still_running=running_now,
-            pid=self._pid,
-            cancellation_source="process_exit" if self._pid is not None else "handle_signal",
-            terminated_at=datetime.now(timezone.utc) if exited else None,
-            detail="Execution handle exited." if exited else "Timed out waiting for handle exit.",
+            execution_id=self._execution_id,
+            confirmed_stopped=exited and not running_now,
+            already_terminal=exited and not running_now,
+            terminal_status="CANCELLED" if (exited and not running_now) else "STILL_RUNNING",
+            mechanism="handle_signal",
+            message="Execution handle exited." if exited else "Timed out waiting for handle exit.",
         )
 
 

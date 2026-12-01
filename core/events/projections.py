@@ -228,7 +228,7 @@ def project_timeline_from_entries(
 
 
 def project_activity_timeline(
-    journal: EventJournal,
+    journal: EventJournal | Sequence[JournalEntry],
     *,
     task_id: str | None = None,
     run_id: str | None = None,
@@ -237,15 +237,34 @@ def project_activity_timeline(
     after_sequence: int | None = None,
     limit: int | None = None,
 ) -> ActivityTimelineProjection:
-    """Query an ``EventJournal`` and return a read-only ``ActivityTimelineProjection``."""
-    entries = journal.read_entries(
-        task_id=task_id,
-        run_id=run_id,
-        session_id=session_id,
-        correlation_id=correlation_id,
-        after_sequence=after_sequence,
-        limit=limit,
-    )
+    """Query an ``EventJournal`` or sequence of ``JournalEntry`` records into a read-only Timeline."""
+    if hasattr(journal, "read_entries"):
+        entries = journal.read_entries(  # type: ignore[union-attr]
+            task_id=task_id,
+            run_id=run_id,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            after_sequence=after_sequence,
+            limit=limit,
+        )
+    else:
+        filtered: list[JournalEntry] = []
+        for entry in journal:  # type: ignore[union-attr]
+            ev = entry.event
+            if task_id is not None and ev.task_id != task_id:
+                continue
+            if run_id is not None and ev.run_id != run_id:
+                continue
+            if session_id is not None and ev.session_id != session_id:
+                continue
+            if correlation_id is not None and ev.correlation_id != correlation_id:
+                continue
+            if after_sequence is not None and entry.sequence_number <= after_sequence:
+                continue
+            filtered.append(entry)
+        if limit is not None and limit >= 0:
+            filtered = filtered[:limit]
+        entries = filtered
     return project_timeline_from_entries(
         entries,
         task_id=task_id,
