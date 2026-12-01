@@ -132,7 +132,7 @@ def test_top_level_directories_exist_with_clean_boundaries() -> None:
     unexpected_api_py = [
         p.relative_to(api_root).as_posix()
         for p in api_root.rglob("*.py")
-        if p.relative_to(api_root).as_posix() not in {"__init__.py", "artifacts.py"}
+        if p.relative_to(api_root).as_posix() not in {"__init__.py", "artifacts.py", "bootstrap.py"}
     ]
     assert not unexpected_api_py, f"Unexpected premature Python modules in api/: {unexpected_api_py}"
 

@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
-from typing import Callable, Literal
+import logging
+from typing import Any, Callable, Literal
 
 from core.orchestration import (
     AttributedSpikeEvent,
@@ -139,15 +140,30 @@ class CustomAgentRuntime:
         roster: dict[str, SpikeAgentSpec] | None = None,
         allow_temp_workspace: bool = False,
         runtime_id: str = "custom.master_worker_v1",
+        coordinator: Any | None = None,
     ) -> None:
         """Initialize the runtime composing ``EngineRegistry`` and P03.01 orchestration."""
         self._registry = registry
         self._roster = roster
         self._allow_temp_workspace = allow_temp_workspace
         self._runtime_id = runtime_id
+        self._coordinator = coordinator
 
     def get_runtime_info(self) -> AgentRuntimeInfo:
         """Report Custom Orchestrator runtime identity and cancellation boundary."""
+        if self._coordinator is not None:
+            return AgentRuntimeInfo(
+                runtime_id=self._runtime_id,
+                runtime_kind="custom_orchestrator",
+                version="11.5.0",
+                supports_streaming_events=True,
+                supports_independent_qa=True,
+                supports_workflow_cancellation=True,
+                cancellation_boundary_note=(
+                    "Delegated to ApplicationCoordinator with InterruptRoutingService and "
+                    "WorkflowLifecycleController workflow cancellation support."
+                ),
+            )
         return AgentRuntimeInfo(
             runtime_id=self._runtime_id,
             runtime_kind="custom_orchestrator",
@@ -167,6 +183,17 @@ class CustomAgentRuntime:
         *,
         on_event: Callable[[AgentRuntimeEvent], None] | None = None,
     ) -> AgentRuntimeResult:
+        """Execute workflow via UnifiedAgentRuntime if wired, else deprecated P03.03 spike."""
+        if self._coordinator is not None:
+            from core.runtime.unified_runtime import UnifiedAgentRuntime
+
+            return UnifiedAgentRuntime(
+                coordinator=self._coordinator,
+                runtime_id=self._runtime_id,
+            ).execute(request, on_event=on_event)
+        logging.getLogger(__name__).warning(
+            "CustomAgentRuntime running in deprecated P03.03 legacy spike mode without coordinator."
+        )
         """Execute a workflow via ``run_master_worker_spike`` and return normalized outcomes."""
         started_at = datetime.now(timezone.utc)
 

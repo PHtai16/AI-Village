@@ -1,0 +1,579 @@
+"""Phase 11.5 / 11.5-A Concrete Application Composition Root outside ``core/``."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import logging
+from pathlib import Path
+from typing import Any, Sequence
+
+from core.agents.loader import load_agent_manifest_file, load_department_manifests
+from core.agents.registry import AgentRegistryService
+from core.departments.interrupts import InterruptRoutingService
+from core.departments.process import ProcessDepartmentService
+from core.departments.qa import QaDepartmentService
+from core.departments.reception import ReceptionDepartmentService
+from core.departments.resources import ResourcesDepartmentService
+from core.departments.vault import VaultDepartmentService
+from core.governance.approvals import ApprovalService
+from core.governance.evaluator import PolicyEvaluator, build_default_policy_rules
+from core.governance.manager import PermissionManager
+from core.governance.models import TrustedAuthContext
+from core.optimization.cleanup import PostTaskCleanupService
+from core.optimization.scheduler import ExecutionSchedulerService
+from core.orchestration.delivery import CollaborationDeliveryService
+from core.orchestration.handoff import WorkerHandoffService
+from core.orchestration.meetings import MeetingCoordinatorService
+from core.orchestration.planning import MasterPlanningService
+from core.orchestration.team_builder import DynamicTeamBuilderService
+from core.orchestration.worker_sessions import WorkerSessionLifecycleService
+from core.runtime.application_services import ApplicationCommandService, ApplicationReadService
+from core.runtime.container_contracts import ApplicationConfig, StartupRecoveryReport
+from core.runtime.coordinator import ApplicationCoordinator
+from core.runtime.process_reconciler import ProcessLearningReconciler
+from core.runtime.recovery import StartupRecoveryService
+from core.runtime.unified_runtime import UnifiedAgentRuntime
+from core.skills.service import SkillLifecycleService
+from core.tasks.lifecycle import WorkflowLifecycleController
+from core.tools.registry import ToolRegistry
+from core.tools.runtime import ToolRuntime
+from engines.connections import CredentialResolver, EngineConnectionRef, EnvCredentialResolver
+from engines.contract import EngineAdapter
+from engines.provider_manager import ProviderManagementService
+from engines.providers.antigravity import AntigravityEngineAdapter
+from engines.providers.gemini import GoogleGeminiAdapter
+from engines.registry import EngineRegistry
+from storage.artifacts import ArtifactVaultService
+from storage.db import (
+    apply_migrations,
+    get_latest_migration_version,
+    get_schema_version,
+    sqlite_connection,
+    verify_schema_compatibility,
+)
+from storage.knowledge import EvidenceAndKnowledgeService
+from storage.repositories import (
+    ManagedTempCleanupExecutor,
+    PersistentWorkflowService,
+    SQLiteLifecyclePersistenceAdapter,
+    SQLiteRepositoryStore,
+)
+from tools.registry_bootstrap import register_phase07_tools
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ApplicationOverrides:
+    """Explicit test/environment dependency overrides without touching global state."""
+
+    engine_registry: EngineRegistry | None = None
+    credential_resolver: CredentialResolver | None = None
+    tool_runtime: ToolRuntime | None = None
+    extra_adapters: Sequence[EngineAdapter] = ()
+    default_connections: Sequence[EngineConnectionRef] | None = None
+    retrospective_compiler_on_cleanup: bool = False
+    command_runner: Any | None = None
+    http_fetcher: Any | None = None
+    search_backend: Any | None = None
+    allow_private_urls_for_test: bool = False
+    agent_ids_bootstrap: Sequence[str] = field(default_factory=tuple)
+
+
+@dataclass
+class ApplicationContainer:
+    """Isolated runtime container owning one ``SQLiteRepositoryStore`` and wired services."""
+
+    config: ApplicationConfig
+    store: SQLiteRepositoryStore
+    schema_version: int
+    workflow_service: PersistentWorkflowService
+    lifecycle_controller: WorkflowLifecycleController
+    approval_service: ApprovalService
+    permission_manager: PermissionManager
+    artifact_vault: ArtifactVaultService
+    evidence_vault: EvidenceAndKnowledgeService
+    tool_registry: ToolRegistry
+    tool_runtime: ToolRuntime
+    engine_registry: EngineRegistry
+    provider_manager: ProviderManagementService
+    agent_registry: AgentRegistryService
+    reception_service: ReceptionDepartmentService
+    interrupt_service: InterruptRoutingService
+    planning_service: MasterPlanningService
+    team_builder: DynamicTeamBuilderService
+    worker_sessions: WorkerSessionLifecycleService
+    handoff_service: WorkerHandoffService
+    meeting_coordinator: MeetingCoordinatorService
+    collaboration_delivery: CollaborationDeliveryService
+    scheduler_service: ExecutionSchedulerService
+    resources_service: ResourcesDepartmentService
+    qa_service: QaDepartmentService
+    vault_service: VaultDepartmentService
+    process_service: ProcessDepartmentService
+    cleanup_service: PostTaskCleanupService
+    skill_service: SkillLifecycleService
+    process_reconciler: ProcessLearningReconciler
+    startup_recovery: StartupRecoveryService
+    coordinator: ApplicationCoordinator
+    unified_runtime: UnifiedAgentRuntime
+    command_service: ApplicationCommandService
+    read_service: ApplicationReadService
+    startup_recovery_report: StartupRecoveryReport | None = None
+
+    def close(self) -> None:
+        """Close underlying SQLite pooled connections cleanly."""
+        shutdown_application(self)
+
+
+def _bootstrap_auth(actor_id: str = "operator.bootstrap") -> TrustedAuthContext:
+    return TrustedAuthContext(
+        actor_id=actor_id,
+        actor_kind="human_operator",
+        auth_source="application_boundary",
+        authenticated=True,
+        allowed_actions=["*"],
+        allowed_tools=["*"],
+    )
+
+
+def _ensure_directories(config: ApplicationConfig) -> None:
+    config.db_path.parent.mkdir(parents=True, exist_ok=True)
+    config.workspace_root.mkdir(parents=True, exist_ok=True)
+    config.output_root.mkdir(parents=True, exist_ok=True)
+    (config.output_root / "vault").mkdir(parents=True, exist_ok=True)
+    config.managed_temp_root.mkdir(parents=True, exist_ok=True)
+    config.runtime_dir.mkdir(parents=True, exist_ok=True)
+
+
+def _prepare_schema(config: ApplicationConfig) -> int:
+    with sqlite_connection(config.db_path) as conn:
+        if config.auto_migrate:
+            res = apply_migrations(conn)
+            return res.current_version
+        latest = get_latest_migration_version()
+        current = get_schema_version(conn)
+        verify_schema_compatibility(conn, expected_version=latest)
+        if current < latest:
+            raise RuntimeError(
+                f"Database schema version {current} is behind expected {latest} with auto_migrate=False."
+            )
+        return current
+
+
+def build_application_container(
+    config: ApplicationConfig,
+    *,
+    overrides: ApplicationOverrides | None = None,
+    now: datetime | None = None,
+) -> ApplicationContainer:
+    """Assemble the full backend runtime with one ``SQLiteRepositoryStore`` and zero globals."""
+    boot_ts = now or datetime.now(timezone.utc)
+    ovr = overrides or ApplicationOverrides()
+    _ensure_directories(config)
+    schema_version = _prepare_schema(config)
+
+    store = SQLiteRepositoryStore(config.db_path)
+    workflow_service = PersistentWorkflowService(store)
+    lifecycle_adapter = SQLiteLifecyclePersistenceAdapter(store)
+    lifecycle_controller = WorkflowLifecycleController(lifecycle_adapter)
+
+    approval_service = ApprovalService(repository=store.approvals, journal=store.events)
+    evaluator = PolicyEvaluator(rules=build_default_policy_rules())
+    permission_manager = PermissionManager(
+        evaluator=evaluator,
+        journal=store.events,
+        approval_service=approval_service,
+    )
+
+    artifact_vault = ArtifactVaultService(
+        store=store,
+        vault_root=config.output_root / "vault",
+        permission_manager=permission_manager,
+        journal=store.events,
+    )
+    evidence_vault = EvidenceAndKnowledgeService(
+        store=store,
+        permission_manager=permission_manager,
+        journal=store.events,
+        artifact_vault=artifact_vault,
+    )
+
+    tool_registry = ToolRegistry()
+    if config.register_default_tools:
+        register_phase07_tools(
+            tool_registry,
+            command_runner=ovr.command_runner,
+            http_fetcher=ovr.http_fetcher,
+            search_backend=ovr.search_backend,
+            allow_private_urls_for_test=ovr.allow_private_urls_for_test,
+            registered_at=boot_ts,
+        )
+    evaluator = PolicyEvaluator(
+        rules=build_default_policy_rules(),
+        registered_tools=tool_registry.list_tool_ids(),
+    )
+    permission_manager = PermissionManager(
+        evaluator=evaluator,
+        journal=store.events,
+        approval_service=approval_service,
+    )
+    artifact_vault._permissions = permission_manager
+    evidence_vault._permissions = permission_manager
+
+    agent_registry = AgentRegistryService(
+        repository=store.agents,
+        permission_manager=permission_manager,
+        registered_tools=tool_registry.list_tool_ids(),
+    )
+
+    tool_runtime = ovr.tool_runtime or ToolRuntime(
+        registry=tool_registry,
+        permission_manager=permission_manager,
+        journal=store.events,
+        tool_repo=store.tools,
+        agent_registry=agent_registry,
+    )
+
+    cred_resolver = ovr.credential_resolver or EnvCredentialResolver()
+    engine_registry = ovr.engine_registry or EngineRegistry()
+    if engine_registry.get("antigravity_cli") is None and ovr.engine_registry is None:
+        engine_registry.register_adapter(AntigravityEngineAdapter(), set_default_for_provider=True)
+    if engine_registry.get("google_gemini_api") is None and ovr.engine_registry is None:
+        engine_registry.register_adapter(
+            GoogleGeminiAdapter(credential_resolver=cred_resolver),
+            set_default_for_provider=True,
+        )
+    for extra in ovr.extra_adapters:
+        engine_registry.register_adapter(extra, set_default_for_provider=True)
+
+    provider_manager = ProviderManagementService(
+        engine_registry=engine_registry,
+        credential_resolver=cred_resolver,
+        connection_store=store,
+    )
+    provider_manager.hydrate_from_store()
+
+    default_conns = ovr.default_connections
+    if default_conns is None:
+        conns_to_seed = [
+            EngineConnectionRef(
+                connection_id=config.default_connection_id,
+                provider_id=config.default_provider_id,
+                default_model_id=config.default_model_id,
+                enabled=True,
+            )
+        ]
+        if config.default_provider_id == "antigravity" and config.default_connection_id != "default_antigravity":
+            conns_to_seed.append(
+                EngineConnectionRef(
+                    connection_id="default_antigravity",
+                    provider_id="antigravity",
+                    default_model_id=config.default_model_id,
+                    enabled=True,
+                )
+            )
+        default_conns = conns_to_seed
+
+    for conn_ref in default_conns:
+        if store.get_engine_connection(conn_ref.provider_id, conn_ref.connection_id) is None:
+            provider_manager.register_connection(conn_ref, persist=True)
+        elif engine_registry.connections.get(conn_ref.connection_id) is None:
+            engine_registry.connections.register(conn_ref)
+
+    boot_ctx = _bootstrap_auth()
+    dept_manifests: dict[str, Any] = {}
+    if config.agents_dir is not None and config.agents_dir.exists():
+        depts_dir = config.agents_dir / "departments"
+        if depts_dir.is_dir():
+            dept_manifests = load_department_manifests(depts_dir)
+        for manifest_path in sorted(config.agents_dir.rglob("agent.yaml")):
+            if "departments" in manifest_path.parts:
+                continue
+            manifest = load_agent_manifest_file(manifest_path, allowed_root=config.agents_dir)
+            if agent_registry.get_agent(manifest.id) is None:
+                agent_registry.register_agent(
+                    manifest,
+                    auth_context=boot_ctx,
+                    timestamp=boot_ts,
+                    initial_status="ACTIVE",
+                    source_path=manifest_path.relative_to(config.agents_dir).as_posix(),
+                )
+
+    scheduler_service = ExecutionSchedulerService(
+        permission_manager=permission_manager,
+        scheduler_repository=store.scheduler,
+    )
+    resources_service = ResourcesDepartmentService(
+        permission_manager=permission_manager,
+        journal=store.events,
+        metadata_repo=store.metadata,
+        tool_invoker=tool_runtime,
+        ledger_repository=store.resources,
+    )
+    reception_service = ReceptionDepartmentService(
+        permission_manager=permission_manager,
+        journal=store.events,
+        notification_store=store.metadata,
+        intake_repository=store.reception,
+    )
+    interrupt_service = InterruptRoutingService(
+        permission_manager=permission_manager,
+        journal=store.events,
+        interrupt_repository=store.interrupts,
+    )
+
+    known_providers = sorted(
+        {a.provider_id for a in engine_registry.list_adapters()} | {config.default_provider_id}
+    )
+    allowed_conns = sorted(c.connection_id for c in engine_registry.connections.list_connections())
+
+    planning_service = MasterPlanningService(
+        plan_repo=store.plans,
+        agent_registry=agent_registry,
+        permission_manager=permission_manager,
+        workspace_root=config.workspace_root,
+        engine_registry=engine_registry,
+        allowed_providers=known_providers,
+        allowed_connections=allowed_conns,
+        registered_tools=tool_registry.list_tool_ids(),
+    )
+    team_builder = DynamicTeamBuilderService(
+        team_repo=store.teams,
+        plan_repo=store.plans,
+        agent_registry=agent_registry,
+        permission_manager=permission_manager,
+        allowed_providers=known_providers,
+        allowed_connections=allowed_conns,
+        registered_tools=tool_registry.list_tool_ids(),
+        department_manifests=dept_manifests or None,
+    )
+    worker_sessions = WorkerSessionLifecycleService(
+        worker_session_repo=store.worker_sessions,
+        task_repo=store.tasks,
+        run_repo=store.runs,
+        metadata_repo=store.metadata,
+        event_journal=store.events,
+        plan_repo=store.plans,
+        team_repo=store.teams,
+        agent_registry=agent_registry,
+        permission_manager=permission_manager,
+        engine_registry=engine_registry,
+        lifecycle_controller=lifecycle_controller,
+        approval_service=approval_service,
+        handoff_repo=store.handoffs,
+        connection_resolver=engine_registry.connections.get,
+        tool_runtime=tool_runtime,
+        artifact_vault=artifact_vault,
+        lease_checker=scheduler_service,
+        budget_checker=resources_service,
+    )
+    handoff_service = WorkerHandoffService(
+        handoff_repo=store.handoffs,
+        worker_session_repo=store.worker_sessions,
+        task_repo=store.tasks,
+        run_repo=store.runs,
+        metadata_repo=store.metadata,
+        plan_repo=store.plans,
+        team_repo=store.teams,
+        agent_registry=agent_registry,
+        permission_manager=permission_manager,
+        approval_service=approval_service,
+    )
+    meeting_coordinator = MeetingCoordinatorService(
+        collaboration_repo=store.collaboration,
+        task_repo=store.tasks,
+        run_repo=store.runs,
+        plan_repo=store.plans,
+        team_repo=store.teams,
+        agent_registry=agent_registry,
+        permission_manager=permission_manager,
+        event_journal=store.events,
+    )
+    collaboration_delivery = CollaborationDeliveryService(
+        collaboration_repo=store.collaboration,
+        handoff_repo=store.handoffs,
+        task_repo=store.tasks,
+        run_repo=store.runs,
+        metadata_repo=store.metadata,
+        permission_manager=permission_manager,
+        artifact_vault=artifact_vault,
+    )
+    qa_service = QaDepartmentService(
+        permission_manager=permission_manager,
+        journal=store.events,
+        evidence_vault=evidence_vault,
+        artifact_vault=artifact_vault,
+        tool_invoker=tool_runtime,
+    )
+    vault_service = VaultDepartmentService(
+        permission_manager=permission_manager,
+        journal=store.events,
+        artifact_vault=artifact_vault,
+        knowledge_vault=evidence_vault,
+    )
+    process_service = ProcessDepartmentService(
+        permission_manager=permission_manager,
+        journal=store.events,
+        history_reader=store.process,
+        retrospective_repo=store.process,
+        improvement_repo=store.process,
+        skill_catalog=store.skills,
+    )
+    temp_executor = ManagedTempCleanupExecutor(config.managed_temp_root)
+    cleanup_service = PostTaskCleanupService(
+        permission_manager=permission_manager,
+        cleanup_repository=store.cleanup,
+        temp_executor=temp_executor,
+        retrospective_compiler=process_service if ovr.retrospective_compiler_on_cleanup else None,
+    )
+    skills_root = config.runtime_dir / "skills"
+    skills_root.mkdir(parents=True, exist_ok=True)
+    skill_service = SkillLifecycleService(
+        skills_root=skills_root,
+        repo=store.skills,
+        permission_manager=permission_manager,
+        journal=store.events,
+        improvement_repo=store.process,
+        retrospective_repo=store.process,
+    )
+
+    process_reconciler = ProcessLearningReconciler(
+        cleanup_store=store.cleanup,
+        process_service=process_service,
+    )
+    startup_recovery = StartupRecoveryService(
+        task_reader=store.tasks,
+        run_reader=store.runs,
+        event_journal=store.events,
+        lifecycle_controller=lifecycle_controller,
+        scheduler_service=scheduler_service,
+        worker_session_service=worker_sessions,
+        resource_recovery=store.resources,
+        cleanup_recovery=store.cleanup,
+        cleanup_service=cleanup_service,
+        interrupt_service=interrupt_service,
+        process_reconciler=process_reconciler,
+    )
+
+    recovery_report: StartupRecoveryReport | None = None
+    if config.enable_startup_recovery:
+        recovery_report = startup_recovery.recover_on_startup(
+            auth_context=boot_ctx,
+            timestamp=boot_ts,
+            schema_version=schema_version,
+            hydrated_connections_count=len(engine_registry.connections.list_connections()),
+            run_incomplete_cleanups=True,
+            run_process_reconciler=False,
+        )
+
+    coordinator = ApplicationCoordinator(
+        config=config,
+        task_repo=store.tasks,
+        run_repo=store.runs,
+        metadata_repo=store.metadata,
+        plan_repo=store.plans,
+        team_repo=store.teams,
+        event_journal=store.events,
+        workflow_service=workflow_service,
+        lifecycle_controller=lifecycle_controller,
+        permission_manager=permission_manager,
+        approval_service=approval_service,
+        artifact_vault=artifact_vault,
+        evidence_vault=evidence_vault,
+        reception_service=reception_service,
+        interrupt_service=interrupt_service,
+        planning_service=planning_service,
+        team_builder=team_builder,
+        worker_sessions=worker_sessions,
+        handoff_service=handoff_service,
+        collaboration_delivery=collaboration_delivery,
+        scheduler_service=scheduler_service,
+        resources_service=resources_service,
+        qa_service=qa_service,
+        vault_service=vault_service,
+        cleanup_service=cleanup_service,
+        process_reconciler=process_reconciler,
+        provider_manager=provider_manager,
+    )
+    unified_runtime = UnifiedAgentRuntime(coordinator=coordinator)
+    command_service = ApplicationCommandService(coordinator=coordinator)
+    read_service = ApplicationReadService(
+        task_repo=store.tasks,
+        run_repo=store.runs,
+        metadata_repo=store.metadata,
+        plan_repo=store.plans,
+        team_repo=store.teams,
+        reception_repo=store.reception,
+        scheduler_repo=store.scheduler,
+        resources_repo=store.resources,
+        resources_service=resources_service,
+        cleanup_repo=store.cleanup,
+        process_repo=store.process,
+        event_journal=store.events,
+        agent_registry=agent_registry,
+        worker_sessions=worker_sessions,
+        artifact_vault=artifact_vault,
+        evidence_vault=evidence_vault,
+        permission_manager=permission_manager,
+    )
+
+    logger.info(
+        "Built ApplicationContainer db=%s schema_v=%d recovery=%s",
+        config.db_path,
+        schema_version,
+        config.enable_startup_recovery,
+    )
+    return ApplicationContainer(
+        config=config,
+        store=store,
+        schema_version=schema_version,
+        workflow_service=workflow_service,
+        lifecycle_controller=lifecycle_controller,
+        approval_service=approval_service,
+        permission_manager=permission_manager,
+        artifact_vault=artifact_vault,
+        evidence_vault=evidence_vault,
+        tool_registry=tool_registry,
+        tool_runtime=tool_runtime,
+        engine_registry=engine_registry,
+        provider_manager=provider_manager,
+        agent_registry=agent_registry,
+        reception_service=reception_service,
+        interrupt_service=interrupt_service,
+        planning_service=planning_service,
+        team_builder=team_builder,
+        worker_sessions=worker_sessions,
+        handoff_service=handoff_service,
+        meeting_coordinator=meeting_coordinator,
+        collaboration_delivery=collaboration_delivery,
+        scheduler_service=scheduler_service,
+        resources_service=resources_service,
+        qa_service=qa_service,
+        vault_service=vault_service,
+        process_service=process_service,
+        cleanup_service=cleanup_service,
+        skill_service=skill_service,
+        process_reconciler=process_reconciler,
+        startup_recovery=startup_recovery,
+        coordinator=coordinator,
+        unified_runtime=unified_runtime,
+        command_service=command_service,
+        read_service=read_service,
+        startup_recovery_report=recovery_report,
+    )
+
+
+def shutdown_application(container: ApplicationContainer) -> None:
+    """Release all pooled SQLite connections and runtime locks cleanly."""
+    container.store.close()
+    logger.info("Shutdown ApplicationContainer cleanly for db=%s", container.config.db_path)
+
+
+__all__ = [
+    "ApplicationContainer",
+    "ApplicationOverrides",
+    "build_application_container",
+    "shutdown_application",
+]
