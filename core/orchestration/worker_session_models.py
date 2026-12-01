@@ -314,6 +314,12 @@ class WorkerExecutionRequest(BaseModel):
     additional_context: str | None = Field(default=None, max_length=8000)
     metadata: dict[str, Any] = Field(default_factory=dict)
     verification_tier: VerificationTier = "OFFLINE_INTEGRATION_VERIFIED"
+    lease_id: str | None = Field(default=None, min_length=1, max_length=64)
+    lease_owner_token: str | None = Field(default=None, min_length=8, max_length=128)
+    lease_fencing_token: int | None = Field(default=None, ge=1)
+    estimated_cost_usd: float | None = Field(default=None, ge=0.0)
+    estimated_tokens: int | None = Field(default=None, ge=0)
+    requested_quota_units: int = Field(default=0, ge=0)
 
     @field_validator("agent_id")
     @classmethod
@@ -336,7 +342,15 @@ class WorkerExecutionRequest(BaseModel):
         """Ensure expected artifact output paths stay relative and secret-free."""
         return [validate_safe_relative_path(item, "expected_artifacts") for item in values]
 
-    @field_validator("model_id", "idempotency_key", "correlation_id", "approval_id", "workspace_root")
+    @field_validator(
+        "model_id",
+        "idempotency_key",
+        "correlation_id",
+        "approval_id",
+        "workspace_root",
+        "lease_id",
+        "lease_owner_token",
+    )
     @classmethod
     def _validate_safe_labels(cls, value: str | None, info: object) -> str | None:
         """Reject blank values or secret patterns in request strings."""
@@ -384,6 +398,45 @@ class WorkerExecutionRequest(BaseModel):
         }
         raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+@runtime_checkable
+class SchedulerLeaseCheckPort(Protocol):
+    """Read-only port validating active lease ownership, expiry, and fencing_token in preflight."""
+
+    def validate_lease_fencing(
+        self,
+        *,
+        lease_id: str,
+        now: datetime,
+        task_id: str | None = None,
+        run_id: str | None = None,
+        owner_token: str | None = None,
+        expected_fencing_token: int | None = None,
+    ) -> tuple[bool, str]:
+        """Return (is_valid, reason_code) without mutating Scheduler state."""
+
+
+@runtime_checkable
+class ResourceBudgetCheckPort(Protocol):
+    """Read-only port verifying budget & quota eligibility in Worker preflight."""
+
+    def check_budget_eligibility_for_preflight(
+        self,
+        *,
+        task_id: str,
+        run_id: str | None,
+        step_id: str,
+        provider_id: str,
+        connection_id: str | None,
+        model_id: str | None,
+        estimated_cost_usd: float | None,
+        estimated_tokens: int | None,
+        quota_units_reserved: int,
+        approval_id: str | None,
+        timestamp: datetime,
+    ) -> tuple[bool, str, str]:
+        """Return (eligible, reason_code, reason) strictly read-only."""
 
 
 class WorkerExecutionOutcome(BaseModel):

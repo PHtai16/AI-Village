@@ -28,6 +28,7 @@ from core.optimization.scheduler_models import (
     ExecutionReservationResult,
     ExecutionStartConfirmRequest,
     KeyRotationForbiddenError,
+    LeaseHeartbeatRequest,
     QueueEntry,
     QueueVisibilitySnapshot,
     QuotaBucketState,
@@ -1368,3 +1369,102 @@ class ExecutionSchedulerService:
             auth_context.actor_id if auth_context.actor_kind == "worker_agent" else None
         )
         return repo.list_schedules(owner_actor_id=owner_filter)
+
+    def renew_lease_heartbeat(
+        self,
+        request: LeaseHeartbeatRequest,
+        *,
+        auth_context: TrustedAuthContext,
+    ) -> ExecutionLease:
+        """Extend an active execution lease only when caller owns token and latest fencing_token."""
+        repo = self._require_repo()
+        _map_governed_auth(
+            self._pm,
+            auth_context=auth_context,
+            action="task.transition",
+            resource=f"scheduler:heartbeat:{request.lease_id}",
+            timestamp=request.timestamp,
+            correlation_id=f"sched-hb-{request.lease_id}",
+        )
+        new_expires_at = request.timestamp + timedelta(seconds=request.extend_ttl_seconds)
+        try:
+            updated = repo.renew_lease_heartbeat(
+                lease_id=request.lease_id,
+                owner_token=request.owner_token,
+                expected_fencing_token=request.expected_fencing_token,
+                new_expires_at=new_expires_at,
+                now=request.timestamp,
+            )
+        except SchedulerConflictError as exc:
+            if exc.error_code == "STALE_LEASE_FENCING_REJECTED":
+                lease_snapshot = repo.get_lease(request.lease_id)
+
+                def _log_reject(tx: SchedulerTransactionContext) -> None:
+                    tx.append_event(
+                        _make_scheduler_event(
+                            event_type="scheduler.fencing_rejected",
+                            auth_context=auth_context,
+                            timestamp=request.timestamp,
+                            correlation_id=f"sched-fence-{request.lease_id}",
+                            task_id=lease_snapshot.task_id if lease_snapshot else None,
+                            run_id=lease_snapshot.run_id if lease_snapshot else None,
+                            provider_id=lease_snapshot.provider_id if lease_snapshot else None,
+                            connection_id=lease_snapshot.connection_id if lease_snapshot else None,
+                            payload={
+                                "lease_id": request.lease_id,
+                                "expected_fencing_token": request.expected_fencing_token,
+                                "actual_fencing_token": (
+                                    lease_snapshot.fencing_token if lease_snapshot else None
+                                ),
+                                "reason": exc.message,
+                            },
+                        )
+                    )
+
+                repo.execute_transaction(_log_reject)
+            raise
+
+        def _log_renewed(tx: SchedulerTransactionContext) -> None:
+            tx.append_event(
+                _make_scheduler_event(
+                    event_type="scheduler.lease_renewed",
+                    auth_context=auth_context,
+                    timestamp=request.timestamp,
+                    correlation_id=f"sched-hb-{updated.lease_id}",
+                    task_id=updated.task_id,
+                    run_id=updated.run_id,
+                    provider_id=updated.provider_id,
+                    connection_id=updated.connection_id,
+                    payload={
+                        "lease_id": updated.lease_id,
+                        "fencing_token": updated.fencing_token,
+                        "expires_at": updated.expires_at.isoformat(),
+                    },
+                )
+            )
+
+        repo.execute_transaction(_log_renewed)
+        return updated
+
+    def validate_lease_fencing(
+        self,
+        *,
+        lease_id: str,
+        now: datetime,
+        task_id: str | None = None,
+        run_id: str | None = None,
+        owner_token: str | None = None,
+        expected_fencing_token: int | None = None,
+    ) -> tuple[bool, str]:
+        """Read-only lease ownership, expiry, and fencing_token check for preflight/worker writes."""
+        validate_aware_datetime(now, "now")
+        repo = self._require_repo()
+        ok, code, _ = repo.validate_active_lease(
+            lease_id=lease_id,
+            task_id=task_id,
+            run_id=run_id,
+            owner_token=owner_token,
+            expected_fencing_token=expected_fencing_token,
+            now=now,
+        )
+        return ok, code

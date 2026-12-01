@@ -31,6 +31,10 @@ from core.departments._common import (
 )
 from core.departments.resources_models import (
     BucketQuotaSummary,
+    BudgetEligibilityOutcome,
+    BudgetReservationOutcome,
+    BudgetReservationRecord,
+    BudgetReservationRequest,
     RecordResourceUsageOutcome,
     RecordResourceUsageRequest,
     RegisterBudgetPolicyRequest,
@@ -325,8 +329,66 @@ class ResourcesDepartmentService:
         project_ref: str | None = None,
         model_id: str | None = None,
     ) -> QuotaScopeRecord | None:
-        """Lookup tracked scope for exact (provider_id, connection_id, project_ref, model_id)."""
-        return self._scopes.get((provider_id, connection_id, project_ref, model_id))
+        """Lookup tracked scope from SQLite ledger/policies first, falling back to in-memory test state."""
+        cached = self._scopes.get((provider_id, connection_id, project_ref, model_id))
+        if cached is not None or self._ledger is None:
+            return cached
+
+        policies = self._ledger.list_policies(enabled_only=True)
+        matched_pol = next(
+            (
+                p
+                for p in policies
+                if (
+                    p.provider_id == provider_id
+                    and (p.connection_id == connection_id or p.connection_id is None)
+                    and (project_ref is None or p.project_ref is None or p.project_ref == project_ref)
+                )
+            ),
+            None,
+        )
+        entries = self._ledger.list_ledger_entries(
+            ResourceLedgerQuery(
+                provider_id=provider_id,
+                connection_id=connection_id,
+                model_id=model_id,
+            )
+        )
+        if matched_pol is None and not entries:
+            return None
+
+        cost_vals = [
+            e.actual_cost_usd if e.actual_cost_usd is not None else e.estimated_cost_usd
+            for e in entries
+            if e.actual_cost_usd is not None or e.estimated_cost_usd is not None
+        ]
+        spent_cost = round(sum(float(v) for v in cost_vals if v is not None), 8) if cost_vals else None
+        q_rem_vals = [e.quota_remaining_units for e in entries if e.quota_remaining_units is not None]
+        q_lim_vals = [e.quota_limit_units for e in entries if e.quota_limit_units is not None]
+        observed_at = entries[-1].recorded_at if entries else matched_pol.updated_at  # type: ignore[union-attr]
+        tel_status: RunTelemetryStatus = (
+            "VERIFIED_MEASURED"
+            if (spent_cost is not None or q_rem_vals)
+            else "UNAVAILABLE_FROM_PROVIDER"
+        )
+        return QuotaScopeRecord(
+            provider_id=provider_id,
+            connection_id=connection_id,
+            project_ref=project_ref or (matched_pol.project_ref if matched_pol else None),
+            model_id=model_id or (matched_pol.model_id if matched_pol else None),
+            budget_limit_usd=matched_pol.budget_cost_usd_limit if matched_pol else None,
+            spent_cost_usd=spent_cost,
+            remaining_quota_units=q_rem_vals[-1] if q_rem_vals else None,
+            quota_limit_units=(
+                matched_pol.quota_units_limit
+                if matched_pol and matched_pol.quota_units_limit is not None
+                else (q_lim_vals[-1] if q_lim_vals else None)
+            ),
+            warning_threshold_ratio=matched_pol.warning_ratio if matched_pol else 0.8,
+            telemetry_status=tel_status,
+            independent_quota_proof=matched_pol.independent_quota_proof if matched_pol else False,
+            observed_at=observed_at,
+        )
 
     @staticmethod
     def evaluate_connection_quota_isolation(
@@ -793,3 +855,198 @@ class ResourcesDepartmentService:
             timestamp=timestamp,
             auth_context=auth_context,
         )
+
+    def check_budget_eligibility_readonly(
+        self,
+        request: BudgetReservationRequest,
+    ) -> BudgetEligibilityOutcome:
+        """Evaluate pre-execution budget & quota eligibility strictly read-only."""
+        repo = _ledger_ops._require_repo(self._ledger)
+        if not hasattr(repo, "check_budget_eligibility_readonly"):
+            return BudgetEligibilityOutcome(
+                eligible=True,
+                decision="ALLOWED",
+                reason_code="OK",
+                reason="Repository does not implement pre-execution reservation check.",
+            )
+        return repo.check_budget_eligibility_readonly(request)  # type: ignore[attr-defined]
+
+    def check_budget_eligibility_for_preflight(
+        self,
+        *,
+        task_id: str,
+        run_id: str | None,
+        step_id: str,
+        provider_id: str,
+        connection_id: str | None,
+        model_id: str | None,
+        estimated_cost_usd: float | None,
+        estimated_tokens: int | None,
+        quota_units_reserved: int,
+        approval_id: str | None,
+        timestamp: datetime,
+    ) -> tuple[bool, str, str]:
+        """Adapter method implementing ``ResourceBudgetCheckPort`` for Worker Preflight #20."""
+        outcome = self.check_budget_eligibility_readonly(
+            BudgetReservationRequest(
+                task_id=task_id,
+                run_id=run_id,
+                step_id=step_id,
+                provider_id=provider_id,
+                connection_id=connection_id,
+                model_id=model_id,
+                estimated_cost_usd=estimated_cost_usd,
+                estimated_tokens=estimated_tokens,
+                quota_units_reserved=quota_units_reserved,
+                approval_id=approval_id,
+                timestamp=timestamp,
+            )
+        )
+        return outcome.eligible, outcome.reason_code, outcome.reason
+
+    def reserve_execution_budget(
+        self,
+        request: BudgetReservationRequest,
+        *,
+        auth_context: TrustedAuthContext,
+    ) -> BudgetReservationOutcome:
+        """Atomically verify budgets and create ACTIVE pre-execution reservations via BEGIN IMMEDIATE."""
+        authorize_and_audit(
+            self._pm,
+            auth_context=auth_context,
+            action="task.transition",
+            resource=f"resources:budget_reserve:{request.task_id}",
+            task_id=request.task_id,
+            run_id=request.run_id,
+            timestamp=request.timestamp,
+            correlation_id=f"res-bres-{request.task_id}",
+        )
+        repo = _ledger_ops._require_repo(self._ledger)
+        eligibility, records = repo.reserve_budget_atomically(request)  # type: ignore[attr-defined]
+
+        if eligibility.eligible:
+            ev = append_department_event(
+                self._journal,
+                event_type="resources.budget_reserved",
+                source=actor_kind_to_event_source(auth_context.actor_kind),
+                task_id=request.task_id,
+                run_id=request.run_id,
+                actor_id=event_actor_id(auth_context),
+                provider_id=request.provider_id,
+                connection_id=request.connection_id,
+                model_id=request.model_id,
+                timestamp=request.timestamp,
+                correlation_id=f"res-bres-{request.task_id}",
+                payload={
+                    "department": "resources",
+                    "decision": eligibility.decision,
+                    "reservation_ids": [r.reservation_id for r in records],
+                    "estimated_cost_usd": request.estimated_cost_usd,
+                    "estimated_tokens": request.estimated_tokens,
+                    "quota_units_reserved": request.quota_units_reserved,
+                    "warning_scopes": eligibility.warning_scopes,
+                },
+            )
+        else:
+            ev = append_department_event(
+                self._journal,
+                event_type="resources.budget_critical_triggered",
+                source=actor_kind_to_event_source(auth_context.actor_kind),
+                task_id=request.task_id,
+                run_id=request.run_id,
+                actor_id=event_actor_id(auth_context),
+                provider_id=request.provider_id,
+                connection_id=request.connection_id,
+                model_id=request.model_id,
+                timestamp=request.timestamp,
+                correlation_id=f"res-bblk-{request.task_id}",
+                payload={
+                    "department": "resources",
+                    "decision": eligibility.decision,
+                    "reason_code": eligibility.reason_code,
+                    "exceeded_scopes": eligibility.exceeded_scopes,
+                    "reason": eligibility.reason,
+                },
+            )
+        return BudgetReservationOutcome(
+            decision=eligibility.decision,
+            allowed=eligibility.eligible,
+            reservation_ids=[r.reservation_id for r in records],
+            reservations=records,
+            exceeded_scopes=eligibility.exceeded_scopes,
+            warning_scopes=eligibility.warning_scopes,
+            reason_code=eligibility.reason_code,
+            reason=eligibility.reason,
+            audit_event_id=ev.event_id,
+        )
+
+    def reconcile_execution_budget(
+        self,
+        *,
+        task_id: str,
+        run_id: str | None,
+        ledger_entry_id: str,
+        auth_context: TrustedAuthContext,
+        timestamp: datetime,
+    ) -> list[BudgetReservationRecord]:
+        """Reconcile ACTIVE pre-execution reservations against committed resource ledger entry."""
+        repo = _ledger_ops._require_repo(self._ledger)
+        reconciled = repo.reconcile_task_run_reservations(  # type: ignore[attr-defined]
+            task_id=task_id,
+            run_id=run_id,
+            ledger_entry_id=ledger_entry_id,
+            updated_at=timestamp,
+        )
+        if reconciled:
+            append_department_event(
+                self._journal,
+                event_type="resources.budget_released",
+                source=actor_kind_to_event_source(auth_context.actor_kind),
+                task_id=task_id,
+                run_id=run_id,
+                actor_id=event_actor_id(auth_context),
+                timestamp=timestamp,
+                correlation_id=f"res-brec-{task_id}",
+                payload={
+                    "department": "resources",
+                    "resolution": "RECONCILED",
+                    "ledger_entry_id": ledger_entry_id,
+                    "reservation_ids": [r.reservation_id for r in reconciled],
+                },
+            )
+        return reconciled
+
+    def release_execution_budget(
+        self,
+        *,
+        task_id: str,
+        run_id: str | None = None,
+        target_status: Literal["RELEASED", "EXPIRED"] = "RELEASED",
+        auth_context: TrustedAuthContext,
+        timestamp: datetime,
+    ) -> list[BudgetReservationRecord]:
+        """Release ACTIVE reservations when a Task/Run is cancelled, blocked, or aborted."""
+        repo = _ledger_ops._require_repo(self._ledger)
+        released = repo.release_budget_reservations(  # type: ignore[attr-defined]
+            task_id=task_id,
+            run_id=run_id,
+            target_status=target_status,
+            updated_at=timestamp,
+        )
+        if released:
+            append_department_event(
+                self._journal,
+                event_type="resources.budget_released",
+                source=actor_kind_to_event_source(auth_context.actor_kind),
+                task_id=task_id,
+                run_id=run_id,
+                actor_id=event_actor_id(auth_context),
+                timestamp=timestamp,
+                correlation_id=f"res-brel-{task_id}",
+                payload={
+                    "department": "resources",
+                    "resolution": target_status,
+                    "reservation_ids": [r.reservation_id for r in released],
+                },
+            )
+        return released

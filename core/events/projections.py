@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Sequence
+from typing import Any, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -19,6 +19,64 @@ from core.contracts.identifiers import (
 )
 from core.events.journal import EventJournal, JournalEntry
 from engines.antigravity.diagnostics import redact_secrets
+
+_ALLOWLISTED_DETAIL_KEYS: frozenset[str] = frozenset(
+    {
+        "reason_code",
+        "reason",
+        "decision",
+        "action",
+        "lease_id",
+        "fencing_token",
+        "queue_entry_id",
+        "quota_bucket_key",
+        "interrupt_id",
+        "incident_id",
+        "classification",
+        "severity",
+        "pause_kind",
+        "resumable",
+        "cleanup_id",
+        "cleanup_status",
+        "handoff_id",
+        "handoff_status",
+        "retrospective_id",
+        "scope_kind",
+        "scope_ref",
+        "telemetry_status",
+        "qa_verdict",
+        "verification_status",
+        "error_code",
+        "trace_id",
+        "step_id",
+        "step",
+        "retry_count",
+        "reservation_ids",
+        "approval_id",
+        "intake_id",
+        "conversation_id",
+    }
+)
+
+
+def _scrub_allowlisted_value(val: Any) -> Any:
+    """Recursively redact potential credential patterns inside allowlisted timeline values."""
+    if isinstance(val, str):
+        return redact_secrets(val)[:500]
+    if isinstance(val, list):
+        return [_scrub_allowlisted_value(item) for item in val[:32]]
+    if isinstance(val, (int, float, bool)) or val is None:
+        return val
+    return redact_secrets(str(val))[:200]
+
+
+def _extract_allowlisted_details(payload: dict[str, Any]) -> dict[str, Any]:
+    """Filter event payload to strictly allowlisted, secret-scrubbed UI/API timeline metadata."""
+    out: dict[str, Any] = {}
+    for key in sorted(_ALLOWLISTED_DETAIL_KEYS):
+        if key in payload and payload[key] is not None:
+            out[key] = _scrub_allowlisted_value(payload[key])
+    return out
 
 
 class TimelineEntry(BaseModel):
@@ -45,6 +103,7 @@ class TimelineEntry(BaseModel):
     model_id: str | None = None
     correlation_id: str | None = None
     legacy_session_ref: str | None = None
+    allowlisted_details: dict[str, Any] = Field(default_factory=dict)
     summary: str = Field(min_length=1, max_length=1000)
 
 
@@ -63,21 +122,50 @@ class ActivityTimelineProjection(BaseModel):
 
 def _format_summary(event: Event) -> str:
     """Build deterministic non-LLM, secret-redacted description for timeline rows."""
-    prev_s = event.redacted_payload.get("previous_status")
-    new_s = event.redacted_payload.get("new_status")
+    p = event.redacted_payload
+    prev_s = p.get("previous_status")
+    new_s = p.get("new_status")
+    etype = event.event_type
+
     if isinstance(prev_s, str) and isinstance(new_s, str):
-        raw = f"{event.event_type}: {prev_s} -> {new_s}"
-    elif event.event_type in {"tool.call_observed", "tool.call_completed", "engine.event_forwarded"}:
-        tool_name = event.redacted_payload.get("tool_name") or event.redacted_payload.get("tool_id")
+        raw = f"{etype}: {prev_s} -> {new_s}"
+    elif etype in {"tool.call_observed", "tool.call_completed", "engine.event_forwarded"}:
+        tool_name = p.get("tool_name") or p.get("tool_id")
         if isinstance(tool_name, str) and tool_name.strip():
-            raw = f"{event.event_type} tool={tool_name.strip()} source={event.source}"
+            raw = f"{etype} tool={tool_name.strip()} source={event.source}"
         else:
-            raw = f"{event.event_type} source={event.source}"
-    elif event.event_type == "qa.verification_recorded":
-        ver = event.redacted_payload.get("verification_status", "UNVERIFIED")
-        raw = f"{event.event_type} status={ver} source={event.source}"
+            raw = f"{etype} source={event.source}"
+    elif etype == "qa.verification_recorded":
+        ver = p.get("verification_status", "UNVERIFIED")
+        raw = f"{etype} status={ver} source={event.source}"
+    elif etype.startswith("scheduler."):
+        lid = p.get("lease_id") or p.get("queue_entry_id") or p.get("schedule_id")
+        code = p.get("reason_code") or p.get("fencing_token")
+        raw = f"{etype} ref={lid or 'none'} info={code or 'ok'}"
+    elif etype.startswith("resources."):
+        ref = p.get("cleanup_id") or p.get("handoff_id") or p.get("ledger_entry_id") or p.get("policy_id")
+        detail = p.get("reason_code") or p.get("decision") or p.get("cleanup_status") or p.get("handoff_status")
+        raw = f"{etype} ref={ref or 'scope'} status={detail or 'recorded'}"
+    elif etype.startswith("reception."):
+        ref = p.get("incident_id") or p.get("intake_id") or p.get("conversation_id")
+        detail = p.get("classification") or p.get("status") or p.get("outcome")
+        raw = f"{etype} ref={ref or 'intake'} outcome={detail or 'ok'}"
+    elif etype.startswith("governance.") or etype.startswith("approval."):
+        dec = p.get("decision") or p.get("status") or "recorded"
+        act = p.get("action") or p.get("approval_id") or "policy"
+        raw = f"{etype} action={act} decision={dec}"
+    elif etype.startswith("workflow."):
+        raw = f"{etype} status={p.get('reconciled_status') or p.get('decision') or p.get('reason_code') or 'ok'}"
+    elif etype.startswith("artifact."):
+        raw = f"{etype} artifact={event.artifact_id or p.get('logical_key') or 'none'}"
+    elif etype.startswith("process."):
+        raw = f"{etype} retrospective={p.get('retrospective_id') or 'none'} status={p.get('execution_status') or 'ok'}"
+    elif etype.startswith("master."):
+        raw = f"{etype} delivery={p.get('delivery_id') or 'compiled'}"
+    elif etype.startswith("runtime."):
+        raw = f"{etype} step={p.get('step') or p.get('error_code') or p.get('schema_version') or 'ok'}"
     else:
-        raw = f"{event.event_type} source={event.source}"
+        raw = f"{etype} source={event.source}"
     return redact_secrets(raw)[:1000]
 
 
@@ -115,6 +203,7 @@ def _entry_to_timeline_row(entry: JournalEntry) -> TimelineEntry:
         model_id=ev.model_id,
         correlation_id=ev.correlation_id,
         legacy_session_ref=str(legacy_sess) if isinstance(legacy_sess, str) else None,
+        allowlisted_details=_extract_allowlisted_details(payload),
         summary=_format_summary(ev),
     )
 

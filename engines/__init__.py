@@ -29,6 +29,11 @@ from engines.contract import (
     EngineToolCallProposal,
 )
 from engines.providers import AntigravityEngineAdapter, GoogleGeminiAdapter
+from engines.provider_manager import (
+    ConnectionHealthReport,
+    ConnectionPersistencePort,
+    ProviderManagementService,
+)
 from engines.registry import EngineRegistry
 from engines.verification import (
     EngineArtifactVerificationResult,
@@ -42,6 +47,8 @@ __all__ = [
     "AntigravityEngineAdapter",
     "CapabilityName",
     "CapabilityStatus",
+    "ConnectionHealthReport",
+    "ConnectionPersistencePort",
     "ConnectionRegistry",
     "CredentialResolver",
     "EngineAdapter",
@@ -67,6 +74,7 @@ __all__ = [
     "EnvCredentialResolver",
     "GoogleGeminiAdapter",
     "ProviderConnectionGroup",
+    "ProviderManagementService",
     "compute_sha256_bytes",
     "compute_sha256_file",
     "snapshot_file_hashes",

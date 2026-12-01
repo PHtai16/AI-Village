@@ -55,6 +55,8 @@ from core.orchestration.worker_session_models import (
     DuplicateInvocationConflictError,
     PreflightCheckResult,
     ProviderConversationCollisionError,
+    ResourceBudgetCheckPort,
+    SchedulerLeaseCheckPort,
     SessionTransitionError,
     StaleSessionVersionError,
     StoredWorkerSession,
@@ -256,6 +258,8 @@ class WorkerSessionLifecycleService:
         connection_resolver: Callable[[str], EngineConnectionRef | None] | None = None,
         tool_runtime: Any | None = None,
         artifact_vault: Any | None = None,
+        lease_checker: SchedulerLeaseCheckPort | None = None,
+        budget_checker: ResourceBudgetCheckPort | None = None,
     ) -> None:
         """Inject explicit persistence, Registry, Governance, Engine, and Lifecycle dependencies."""
         self._worker_sessions = worker_session_repo
@@ -274,6 +278,8 @@ class WorkerSessionLifecycleService:
         self._connection_resolver = connection_resolver
         self._tool_runtime = tool_runtime
         self._artifact_vault = artifact_vault
+        self._lease_checker = lease_checker
+        self._budget_checker = budget_checker
         self._lock = threading.RLock()
         self._session_locks: dict[str, threading.Lock] = {}
         self._task_locks: dict[str, threading.RLock] = {}
@@ -979,6 +985,60 @@ class WorkerSessionLifecycleService:
                 _record("idempotency_clear", True, "OK", "Idempotency key available.")
         else:
             _record("idempotency_clear", True, "OK", "No idempotency key supplied.")
+
+        # 19. Scheduler execution lease & fencing token check (read-only)
+        if self._lease_checker is not None:
+            if not request.lease_id:
+                _record(
+                    "scheduler_lease_valid",
+                    False,
+                    "SCHEDULER_LEASE_REQUIRED",
+                    "Scheduler lease_id is required when lease enforcement is active.",
+                )
+            else:
+                lease_ok, lease_code = self._lease_checker.validate_lease_fencing(
+                    lease_id=request.lease_id,
+                    now=request.timestamp,
+                    task_id=task.task_id,
+                    run_id=run_obj.run_id if run_obj else request.run_id,
+                    owner_token=request.lease_owner_token,
+                    expected_fencing_token=request.lease_fencing_token,
+                )
+                if not lease_ok:
+                    _record(
+                        "scheduler_lease_valid",
+                        False,
+                        lease_code,
+                        f"Scheduler lease '{request.lease_id}' failed validation ({lease_code}).",
+                    )
+                else:
+                    _record(
+                        "scheduler_lease_valid",
+                        True,
+                        "OK",
+                        f"Scheduler lease '{request.lease_id}' verified with current fencing_token.",
+                    )
+
+        # 20. Pre-execution resource budget & quota eligibility check (read-only)
+        if self._budget_checker is not None:
+            eff_provider = resolved_provider or request.provider_id or "antigravity"
+            budget_ok, budget_code, budget_msg = self._budget_checker.check_budget_eligibility_for_preflight(
+                task_id=task.task_id,
+                run_id=run_obj.run_id if run_obj else request.run_id,
+                step_id=request.step_id,
+                provider_id=eff_provider,
+                connection_id=resolved_connection or request.connection_id,
+                model_id=resolved_model or request.model_id,
+                estimated_cost_usd=request.estimated_cost_usd,
+                estimated_tokens=request.estimated_tokens,
+                quota_units_reserved=request.requested_quota_units,
+                approval_id=request.approval_id,
+                timestamp=request.timestamp,
+            )
+            if not budget_ok:
+                _record("resource_budget_eligible", False, budget_code, budget_msg)
+            else:
+                _record("resource_budget_eligible", True, "OK", budget_msg)
 
         return WorkerExecutionPreflightReport(
             allowed=len(blocking_codes) == 0,
