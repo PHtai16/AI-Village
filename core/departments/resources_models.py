@@ -20,6 +20,7 @@ from core.contracts.identifiers import (
     RunId,
     TaskId,
     ensure_not_secret,
+    new_budget_reservation_id,
     new_resource_alert_id,
     new_resource_ledger_id,
     new_resource_policy_id,
@@ -593,6 +594,114 @@ class ScopeMetricTotals(BaseModel):
     peak_memory_mb: float | None = None
     total_tokens: int | None = None
     total_quota_units_used: int | None = None
+
+
+BudgetReservationStatus = Literal["ACTIVE", "RECONCILED", "RELEASED", "EXPIRED"]
+BudgetReservationDecision = Literal[
+    "ALLOWED",
+    "WARNING",
+    "BLOCKED_BUDGET_EXCEEDED",
+    "BLOCKED_QUOTA_EXCEEDED",
+    "APPROVAL_REQUIRED",
+]
+
+
+class BudgetReservationRecord(BaseModel):
+    """Persisted atomic pre-execution budget/quota reservation row."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reservation_id: str
+    task_id: TaskId
+    run_id: RunId | None = None
+    step_id: str = Field(default="run", min_length=1, max_length=128)
+    scope_kind: ResourceScopeKind
+    scope_ref: str
+    provider_id: str | None = None
+    connection_id: str | None = None
+    quota_bucket_key: str | None = None
+    estimated_cost_usd: float | None = Field(default=None, ge=0.0)
+    estimated_tokens: int | None = Field(default=None, ge=0)
+    quota_units_reserved: int = Field(default=0, ge=0)
+    status: BudgetReservationStatus = "ACTIVE"
+    idempotency_key: str | None = None
+    reconciled_ledger_id: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class BudgetReservationRequest(BaseModel):
+    """Validated request to check and atomically reserve pre-execution budget & quota."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: TaskId
+    run_id: RunId | None = None
+    project_id: ProjectId | None = None
+    step_id: str = Field(default="run", min_length=1, max_length=128)
+    provider_id: str = Field(min_length=1, max_length=128)
+    connection_id: str | None = Field(default=None, min_length=1, max_length=128)
+    project_ref: str | None = Field(default=None, min_length=1, max_length=128)
+    account_ref: str | None = Field(default=None, min_length=1, max_length=128)
+    model_id: str | None = Field(default=None, min_length=1, max_length=128)
+    quota_scope_kind: QuotaScopeKind = "UNKNOWN_SHARED"
+    independent_quota_proof: bool = False
+    estimated_cost_usd: float | None = Field(default=None, ge=0.0)
+    estimated_tokens: int | None = Field(default=None, ge=0)
+    quota_units_reserved: int = Field(default=0, ge=0)
+    approval_id: str | None = Field(default=None, min_length=1, max_length=64)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
+    timestamp: datetime
+
+    @field_validator("provider_id", "connection_id", "model_id", "project_ref", "account_ref")
+    @classmethod
+    def _validate_slugs(cls, value: str | None, info: object) -> str | None:
+        field_name = getattr(info, "field_name", "slug")
+        norm = _normalize_optional_slug(value, field_name)
+        if field_name == "provider_id" and norm is None:
+            raise ValueError("provider_id must not be blank.")
+        return norm
+
+    @field_validator("step_id", "approval_id", "idempotency_key")
+    @classmethod
+    def _validate_strings(cls, value: str | None, info: object) -> str | None:
+        if value is None:
+            return None
+        return ensure_not_secret(value, getattr(info, "field_name", "reservation_field"))
+
+    @field_validator("timestamp")
+    @classmethod
+    def _validate_ts(cls, value: datetime) -> datetime:
+        return validate_aware_datetime(value, "timestamp")
+
+
+class BudgetReservationOutcome(BaseModel):
+    """Structured result of an atomic pre-execution budget reservation attempt."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision: BudgetReservationDecision
+    allowed: bool
+    reservation_ids: list[str] = Field(default_factory=list)
+    reservations: list[BudgetReservationRecord] = Field(default_factory=list)
+    exceeded_scopes: list[str] = Field(default_factory=list)
+    warning_scopes: list[str] = Field(default_factory=list)
+    reason_code: str
+    reason: str
+    audit_event_id: EventId | None = None
+
+
+class BudgetEligibilityOutcome(BaseModel):
+    """Read-only eligibility snapshot used by Worker Preflight Check #20."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    eligible: bool
+    decision: BudgetReservationDecision
+    reason_code: str
+    reason: str
+    exceeded_scopes: list[str] = Field(default_factory=list)
+    warning_scopes: list[str] = Field(default_factory=list)
 
 
 @runtime_checkable

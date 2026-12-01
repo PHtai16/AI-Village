@@ -202,6 +202,16 @@ def new_process_handoff_id() -> str:
     return f"phnd_{uuid.uuid4().hex[:16]}"
 
 
+def new_budget_reservation_id() -> str:
+    """Generate a resource budget reservation identifier with prefix ``bres_``."""
+    return f"bres_{uuid.uuid4().hex[:16]}"
+
+
+def new_handoff_reconciliation_id() -> str:
+    """Generate a handoff reconciliation identifier with prefix ``phrec_``."""
+    return f"phrec_{uuid.uuid4().hex[:16]}"
+
+
 def new_session_id() -> str:
     """Generate a unique canonical UUID v4 logical Session identifier."""
     return str(uuid.uuid4())

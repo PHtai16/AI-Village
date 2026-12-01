@@ -6,15 +6,21 @@ from collections.abc import Callable
 from datetime import datetime
 import json
 import sqlite3
-from typing import Any
+from typing import Any, Literal
 
 from core.contracts.event import Event
+from core.contracts.identifiers import new_budget_reservation_id
 from core.contracts.references import NotificationRef
 from core.contracts.run import Run
 from core.contracts.task import Task
 from core.departments.reception_models import ActionInboxItem, ActionInboxStatus
 from core.departments.resources_models import (
     BucketQuotaSummary,
+    BudgetEligibilityOutcome,
+    BudgetReservationDecision,
+    BudgetReservationRecord,
+    BudgetReservationRequest,
+    BudgetReservationStatus,
     ResourceAlertSeverity,
     ResourceBudgetPolicy,
     ResourceLedgerConflictError,
@@ -26,6 +32,7 @@ from core.departments.resources_models import (
     ResourceThresholdAlert,
     ScopeMetricTotals,
     TaskResourceUsageSummary,
+    derive_quota_bucket_key,
 )
 from storage.repositories.errors import RepositoryError
 from storage.repositories.sqlite_store import SQLiteRepositoryStore, _row_to_run, _row_to_task
@@ -232,6 +239,200 @@ def _scope_sql_filter(policy: ResourceBudgetPolicy) -> tuple[str, tuple[Any, ...
         case "PROVIDER_MODEL":
             model_ref = policy.model_id or policy.scope_ref.split(":", 1)[-1]
             return "provider_id = ? AND model_id = ?", (policy.provider_id or "", model_ref)
+
+
+def _row_to_budget_reservation(row: sqlite3.Row) -> BudgetReservationRecord:
+    return BudgetReservationRecord.model_validate(
+        {
+            "reservation_id": row["reservation_id"],
+            "task_id": row["task_id"],
+            "run_id": row["run_id"],
+            "step_id": row["step_id"],
+            "scope_kind": row["scope_kind"],
+            "scope_ref": row["scope_ref"],
+            "provider_id": row["provider_id"],
+            "connection_id": row["connection_id"],
+            "quota_bucket_key": row["quota_bucket_key"],
+            "estimated_cost_usd": (
+                float(row["estimated_cost_usd"])
+                if row["estimated_cost_usd"] is not None
+                else None
+            ),
+            "estimated_tokens": (
+                int(row["estimated_tokens"]) if row["estimated_tokens"] is not None else None
+            ),
+            "quota_units_reserved": int(row["quota_units_reserved"]),
+            "status": row["status"],
+            "idempotency_key": row["idempotency_key"],
+            "reconciled_ledger_id": row["reconciled_ledger_id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+    )
+
+
+def _policy_matches_reservation_request(
+    policy: ResourceBudgetPolicy,
+    req: BudgetReservationRequest,
+    quota_bucket_key: str,
+) -> bool:
+    if not policy.enabled:
+        return False
+    match policy.scope_kind:
+        case "TASK":
+            return policy.scope_ref == req.task_id
+        case "PROJECT":
+            return policy.scope_ref in {v for v in (req.project_id, req.project_ref) if v is not None}
+        case "CONNECTION":
+            if policy.provider_id != req.provider_id or req.connection_id is None:
+                return False
+            return (
+                policy.connection_id == req.connection_id
+                or policy.scope_ref == req.connection_id
+                or policy.scope_ref == f"{req.provider_id}:{req.connection_id}"
+            )
+        case "QUOTA_BUCKET":
+            return policy.quota_bucket_key == quota_bucket_key or policy.scope_ref == quota_bucket_key
+        case "PROVIDER_MODEL":
+            if policy.provider_id != req.provider_id:
+                return False
+            return (
+                policy.model_id == req.model_id
+                or policy.scope_ref == f"{req.provider_id}:{req.model_id or ''}"
+            )
+
+
+def _evaluate_budget_eligibility_on_conn(
+    tx: _SQLiteResourcesTransactionContext,
+    conn: sqlite3.Connection,
+    request: BudgetReservationRequest,
+) -> tuple[BudgetEligibilityOutcome, list[ResourceBudgetPolicy], str]:
+    """Evaluate all 5 policy scopes combining committed ledger and ACTIVE reservations."""
+    bucket_key, _, _ = derive_quota_bucket_key(
+        provider_id=request.provider_id,
+        connection_id=request.connection_id,
+        project_ref=request.project_ref,
+        account_ref=request.account_ref,
+        quota_scope_kind=request.quota_scope_kind,
+        independent_quota_proof=request.independent_quota_proof,
+    )
+    rows = conn.execute(
+        "SELECT * FROM resource_budget_policies WHERE enabled = 1 ORDER BY policy_id ASC;"
+    ).fetchall()
+    matching = [
+        p
+        for p in (_row_to_policy(r) for r in rows)
+        if _policy_matches_reservation_request(p, request, bucket_key)
+    ]
+    exceeded_scopes: list[str] = []
+    warning_scopes: list[str] = []
+    needs_approval = False
+    quota_exceeded = False
+
+    request_approved = bool(request.approval_id and tx.is_approval_approved(request.approval_id))
+
+    for policy in matching:
+        totals = tx.compute_scope_totals(policy)
+        res_row = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(COALESCE(estimated_cost_usd, 0.0)), 0.0) AS res_cost,
+                COALESCE(SUM(COALESCE(estimated_tokens, 0)), 0) AS res_tokens,
+                COALESCE(SUM(quota_units_reserved), 0) AS res_quota
+            FROM resource_budget_reservations
+            WHERE status = 'ACTIVE'
+              AND scope_kind = ?
+              AND scope_ref = ?
+              AND NOT (task_id = ? AND COALESCE(run_id, '') = COALESCE(?, '') AND step_id = ?);
+            """,
+            (policy.scope_kind, policy.scope_ref, request.task_id, request.run_id, request.step_id),
+        ).fetchone()
+        active_cost = float(res_row["res_cost"]) if res_row is not None else 0.0
+        active_tokens = int(res_row["res_tokens"]) if res_row is not None else 0
+        active_quota = int(res_row["res_quota"]) if res_row is not None else 0
+
+        policy_approved = request_approved or bool(
+            policy.approval_id and tx.is_approval_approved(policy.approval_id)
+        )
+        scope_label = f"{policy.scope_kind}:{policy.scope_ref}"
+
+        if policy.budget_cost_usd_limit is not None:
+            proj_cost = (totals.total_cost_usd or 0.0) + active_cost + (request.estimated_cost_usd or 0.0)
+            crit_cost = policy.budget_cost_usd_limit * policy.critical_ratio
+            warn_cost = policy.budget_cost_usd_limit * policy.warning_ratio
+            if proj_cost > crit_cost:
+                if not policy_approved:
+                    exceeded_scopes.append(f"{scope_label}:cost")
+                    if policy.requires_operator_approval_above_critical:
+                        needs_approval = True
+            elif proj_cost >= warn_cost:
+                warning_scopes.append(f"{scope_label}:cost")
+
+        if policy.total_tokens_limit is not None:
+            proj_tokens = (totals.total_tokens or 0) + active_tokens + (request.estimated_tokens or 0)
+            crit_tok = policy.total_tokens_limit * policy.critical_ratio
+            warn_tok = policy.total_tokens_limit * policy.warning_ratio
+            if proj_tokens > crit_tok:
+                if not policy_approved:
+                    exceeded_scopes.append(f"{scope_label}:tokens")
+                    if policy.requires_operator_approval_above_critical:
+                        needs_approval = True
+            elif proj_tokens >= warn_tok:
+                warning_scopes.append(f"{scope_label}:tokens")
+
+        if policy.quota_units_limit is not None:
+            proj_quota = (totals.total_quota_units_used or 0) + active_quota + request.quota_units_reserved
+            crit_q = policy.quota_units_limit * policy.critical_ratio
+            warn_q = policy.quota_units_limit * policy.warning_ratio
+            if proj_quota > crit_q:
+                if not policy_approved:
+                    exceeded_scopes.append(f"{scope_label}:quota")
+                    quota_exceeded = True
+            elif proj_quota >= warn_q:
+                warning_scopes.append(f"{scope_label}:quota")
+
+    if exceeded_scopes:
+        decision: BudgetReservationDecision
+        reason_code: str
+        if needs_approval and not quota_exceeded:
+            decision = "APPROVAL_REQUIRED"
+            reason_code = "RESOURCE_BUDGET_APPROVAL_REQUIRED"
+        elif quota_exceeded:
+            decision = "BLOCKED_QUOTA_EXCEEDED"
+            reason_code = "QUOTA_EXCEEDED"
+        else:
+            decision = "BLOCKED_BUDGET_EXCEEDED"
+            reason_code = "BUDGET_EXCEEDED"
+        return (
+            BudgetEligibilityOutcome(
+                eligible=False,
+                decision=decision,
+                reason_code=reason_code,
+                reason=f"Budget/quota limit exceeded on scopes: {', '.join(exceeded_scopes)}.",
+                exceeded_scopes=exceeded_scopes,
+                warning_scopes=warning_scopes,
+            ),
+            matching,
+            bucket_key,
+        )
+
+    ok_decision: BudgetReservationDecision = "WARNING" if warning_scopes else "ALLOWED"
+    return (
+        BudgetEligibilityOutcome(
+            eligible=True,
+            decision=ok_decision,
+            reason_code="BUDGET_WARNING" if warning_scopes else "OK",
+            reason=(
+                f"Budget within critical limits with warnings on: {', '.join(warning_scopes)}."
+                if warning_scopes
+                else "All matching budget and quota policies satisfied."
+            ),
+            exceeded_scopes=[],
+            warning_scopes=warning_scopes,
+        ),
+        matching,
+        bucket_key,
+    )
 
 
 class _SQLiteResourcesTransactionContext:
@@ -1006,3 +1207,250 @@ class SQLiteResourcesRepository:
             latest_quota_remaining_units=rem_vals[-1] if rem_vals else None,
             open_alert_count=int(alert_count_row["cnt"]) if alert_count_row is not None else 0,
         )
+
+    def check_budget_eligibility_readonly(
+        self,
+        request: BudgetReservationRequest,
+    ) -> BudgetEligibilityOutcome:
+        """Read-only budget & quota check across all 5 scopes without inserting reservations."""
+        with self._store.open_connection() as conn:
+            tx = _SQLiteResourcesTransactionContext(self._store, conn)
+            outcome, _, _ = _evaluate_budget_eligibility_on_conn(tx, conn, request)
+            return outcome
+
+    def reserve_budget_atomically(
+        self,
+        request: BudgetReservationRequest,
+    ) -> tuple[BudgetEligibilityOutcome, list[BudgetReservationRecord]]:
+        """Atomically verify budgets and insert ACTIVE reservations inside BEGIN IMMEDIATE."""
+        try:
+            with self._store.transaction_scope() as conn:
+                if request.idempotency_key is not None:
+                    idem_rows = conn.execute(
+                        """
+                        SELECT * FROM resource_budget_reservations
+                        WHERE task_id = ? AND COALESCE(run_id, '') = COALESCE(?, '')
+                          AND idempotency_key = ?
+                        ORDER BY reservation_id ASC;
+                        """,
+                        (request.task_id, request.run_id, request.idempotency_key),
+                    ).fetchall()
+                    if idem_rows:
+                        recs = [_row_to_budget_reservation(r) for r in idem_rows]
+                        return (
+                            BudgetEligibilityOutcome(
+                                eligible=True,
+                                decision="ALLOWED",
+                                reason_code="IDEMPOTENT_REPLAY",
+                                reason="Reused existing budget reservation for idempotency_key.",
+                                exceeded_scopes=[],
+                                warning_scopes=[],
+                            ),
+                            recs,
+                        )
+
+                tx = _SQLiteResourcesTransactionContext(self._store, conn)
+                eligibility, matching, bucket_key = _evaluate_budget_eligibility_on_conn(
+                    tx, conn, request
+                )
+                if not eligibility.eligible:
+                    return eligibility, []
+
+                scopes_to_reserve: list[tuple[ResourceScopeKind, str]] = [
+                    (p.scope_kind, p.scope_ref) for p in matching
+                ]
+                if not scopes_to_reserve:
+                    scopes_to_reserve = [("TASK", request.task_id)]
+
+                saved: list[BudgetReservationRecord] = []
+                ts_iso = request.timestamp.isoformat()
+                for scope_kind, scope_ref in scopes_to_reserve:
+                    existing_active = conn.execute(
+                        """
+                        SELECT * FROM resource_budget_reservations
+                        WHERE task_id = ? AND COALESCE(run_id, '') = COALESCE(?, '')
+                          AND step_id = ? AND scope_kind = ? AND scope_ref = ?
+                          AND status = 'ACTIVE';
+                        """,
+                        (request.task_id, request.run_id, request.step_id, scope_kind, scope_ref),
+                    ).fetchone()
+                    if existing_active is not None:
+                        saved.append(_row_to_budget_reservation(existing_active))
+                        continue
+
+                    res_id = new_budget_reservation_id()
+                    conn.execute(
+                        """
+                        INSERT INTO resource_budget_reservations (
+                            reservation_id, task_id, run_id, step_id, scope_kind, scope_ref,
+                            provider_id, connection_id, quota_bucket_key,
+                            estimated_cost_usd, estimated_tokens, quota_units_reserved,
+                            status, idempotency_key, reconciled_ledger_id, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, NULL, ?, ?);
+                        """,
+                        (
+                            res_id,
+                            request.task_id,
+                            request.run_id,
+                            request.step_id,
+                            scope_kind,
+                            scope_ref,
+                            request.provider_id,
+                            request.connection_id,
+                            bucket_key,
+                            request.estimated_cost_usd,
+                            request.estimated_tokens,
+                            request.quota_units_reserved,
+                            request.idempotency_key,
+                            ts_iso,
+                            ts_iso,
+                        ),
+                    )
+                    row = conn.execute(
+                        "SELECT * FROM resource_budget_reservations WHERE reservation_id = ?;",
+                        (res_id,),
+                    ).fetchone()
+                    assert row is not None
+                    saved.append(_row_to_budget_reservation(row))
+                return eligibility, saved
+        except (sqlite3.Error, RepositoryError) as exc:
+            raise ResourceLedgerPersistenceError(
+                "BUDGET_RESERVATION_FAILED",
+                f"Atomic budget reservation failed and rolled back: {exc}",
+            ) from exc
+
+    def reconcile_task_run_reservations(
+        self,
+        *,
+        task_id: str,
+        run_id: str | None,
+        ledger_entry_id: str,
+        updated_at: datetime,
+    ) -> list[BudgetReservationRecord]:
+        """Mark ACTIVE budget reservations as RECONCILED against committed ledger entry."""
+        with self._store.transaction_scope() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM resource_budget_reservations
+                WHERE task_id = ? AND (? IS NULL OR run_id = ?) AND status = 'ACTIVE'
+                ORDER BY reservation_id ASC;
+                """,
+                (task_id, run_id, run_id),
+            ).fetchall()
+            if not rows:
+                return []
+            ids = [str(r["reservation_id"]) for r in rows]
+            conn.execute(
+                """
+                UPDATE resource_budget_reservations
+                SET status = 'RECONCILED',
+                    reconciled_ledger_id = ?,
+                    updated_at = ?
+                WHERE task_id = ? AND (? IS NULL OR run_id = ?) AND status = 'ACTIVE';
+                """,
+                (ledger_entry_id, updated_at.isoformat(), task_id, run_id, run_id),
+            )
+            placeholders = ",".join("?" for _ in ids)
+            updated_rows = conn.execute(
+                f"SELECT * FROM resource_budget_reservations WHERE reservation_id IN ({placeholders});",
+                tuple(ids),
+            ).fetchall()
+            return [_row_to_budget_reservation(r) for r in updated_rows]
+
+    def release_budget_reservations(
+        self,
+        *,
+        task_id: str,
+        run_id: str | None = None,
+        target_status: Literal["RELEASED", "EXPIRED"] = "RELEASED",
+        updated_at: datetime,
+    ) -> list[BudgetReservationRecord]:
+        """Release or expire ACTIVE budget reservations for a cancelled/blocked/aborted Task/Run."""
+        with self._store.transaction_scope() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM resource_budget_reservations
+                WHERE task_id = ? AND (? IS NULL OR run_id = ?) AND status = 'ACTIVE'
+                ORDER BY reservation_id ASC;
+                """,
+                (task_id, run_id, run_id),
+            ).fetchall()
+            if not rows:
+                return []
+            ids = [str(r["reservation_id"]) for r in rows]
+            conn.execute(
+                """
+                UPDATE resource_budget_reservations
+                SET status = ?,
+                    updated_at = ?
+                WHERE task_id = ? AND (? IS NULL OR run_id = ?) AND status = 'ACTIVE';
+                """,
+                (target_status, updated_at.isoformat(), task_id, run_id, run_id),
+            )
+            placeholders = ",".join("?" for _ in ids)
+            updated_rows = conn.execute(
+                f"SELECT * FROM resource_budget_reservations WHERE reservation_id IN ({placeholders});",
+                tuple(ids),
+            ).fetchall()
+            return [_row_to_budget_reservation(r) for r in updated_rows]
+
+    def expire_orphan_reservations(self, *, now: datetime) -> list[BudgetReservationRecord]:
+        """Expire ACTIVE reservations whose parent Task or Run is terminal/inactive."""
+        with self._store.transaction_scope() as conn:
+            rows = conn.execute(
+                """
+                SELECT r.* FROM resource_budget_reservations r
+                JOIN tasks t ON t.task_id = r.task_id
+                LEFT JOIN runs ru ON ru.run_id = r.run_id
+                WHERE r.status = 'ACTIVE'
+                  AND (
+                    t.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'BLOCKED')
+                    OR (ru.run_id IS NOT NULL AND ru.status IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'TIMED_OUT'))
+                  )
+                ORDER BY r.reservation_id ASC;
+                """
+            ).fetchall()
+            if not rows:
+                return []
+            ids = [str(r["reservation_id"]) for r in rows]
+            placeholders = ",".join("?" for _ in ids)
+            conn.execute(
+                f"""
+                UPDATE resource_budget_reservations
+                SET status = 'EXPIRED', updated_at = ?
+                WHERE reservation_id IN ({placeholders});
+                """,
+                (now.isoformat(), *ids),
+            )
+            updated_rows = conn.execute(
+                f"SELECT * FROM resource_budget_reservations WHERE reservation_id IN ({placeholders});",
+                tuple(ids),
+            ).fetchall()
+            return [_row_to_budget_reservation(r) for r in updated_rows]
+
+    def list_budget_reservations(
+        self,
+        *,
+        task_id: str | None = None,
+        run_id: str | None = None,
+        status: BudgetReservationStatus | None = None,
+    ) -> list[BudgetReservationRecord]:
+        """List persisted budget reservations filtered optionally by task, run, or status."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if task_id is not None:
+            clauses.append("task_id = ?")
+            params.append(task_id)
+        if run_id is not None:
+            clauses.append("run_id = ?")
+            params.append(run_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        with self._store.open_connection() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM resource_budget_reservations {where_sql}ORDER BY created_at ASC, reservation_id ASC;",
+                tuple(params),
+            ).fetchall()
+            return [_row_to_budget_reservation(r) for r in rows]

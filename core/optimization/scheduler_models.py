@@ -292,12 +292,36 @@ class ExecutionLease(BaseModel):
     quota_bucket_key: str
     state: LeaseState
     quota_units_reserved: int = Field(ge=0)
+    fencing_token: int = Field(default=1, ge=1)
     acquired_at: datetime
     expires_at: datetime
+    last_heartbeat_at: datetime | None = None
     started_at: datetime | None = None
     released_at: datetime | None = None
     release_reason: str | None = None
     record_version: int = Field(default=1, ge=1)
+
+
+class LeaseHeartbeatRequest(BaseModel):
+    """Validates monotonic lease renewal using both owner_token and fencing_token."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lease_id: LeaseId
+    owner_token: str = Field(min_length=8, max_length=128)
+    expected_fencing_token: int = Field(ge=1)
+    extend_ttl_seconds: int = Field(default=300, ge=1, le=86400)
+    timestamp: datetime
+
+    @field_validator("owner_token")
+    @classmethod
+    def _validate_tok(cls, value: str) -> str:
+        return ensure_not_secret(value, "owner_token")
+
+    @field_validator("timestamp")
+    @classmethod
+    def _validate_ts(cls, value: datetime) -> datetime:
+        return validate_aware_datetime(value, "timestamp")
 
 
 class SchedulerDecision(BaseModel):

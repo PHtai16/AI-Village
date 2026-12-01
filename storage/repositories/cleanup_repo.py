@@ -12,6 +12,7 @@ import sqlite3
 from typing import Any, Literal
 
 from core.contracts.event import Event
+from core.contracts.identifiers import new_handoff_reconciliation_id
 from core.contracts.run import Run
 from core.contracts.task import Task
 from core.departments.resources_models import TaskResourceUsageSummary
@@ -22,7 +23,9 @@ from core.optimization.cleanup_models import (
     CleanupTransactionContext,
     PostTaskCleanupOutcome,
     PostTaskCleanupRecord,
+    ProcessHandoffReconciliationRecord,
     ProcessLearningHandoffRecord,
+    ProcessReconciliationStatus,
     ProtectedRefsSnapshot,
     TempDeleteExecutionResult,
 )
@@ -644,3 +647,126 @@ class SQLiteCleanupRepository:
                 (task_id, run_id, run_id or ""),
             ).fetchone()
             return _row_to_handoff(row) if row is not None else None
+
+    def get_handoff_by_id(self, handoff_id: str) -> ProcessLearningHandoffRecord | None:
+        """Fetch immutable Process learning handoff by ``handoff_id``."""
+        with self._store.open_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM process_learning_handoffs WHERE handoff_id = ?;",
+                (handoff_id,),
+            ).fetchone()
+            return _row_to_handoff(row) if row is not None else None
+
+    def list_pending_process_handoffs(self) -> list[ProcessLearningHandoffRecord]:
+        """List PENDING_PROCESS_LINK handoffs lacking a reconciled link in process_learning_handoff_reconciliations."""
+        with self._store.open_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT h.* FROM process_learning_handoffs h
+                LEFT JOIN process_learning_handoff_reconciliations r
+                  ON r.handoff_id = h.handoff_id
+                WHERE h.handoff_status = 'PENDING_PROCESS_LINK'
+                  AND r.reconciliation_id IS NULL
+                ORDER BY h.created_at ASC, h.handoff_id ASC;
+                """
+            ).fetchall()
+            return [_row_to_handoff(r) for r in rows]
+
+    def record_handoff_reconciliation(
+        self,
+        *,
+        handoff_id: str,
+        task_id: str,
+        run_id: str | None,
+        retrospective_id: str | None,
+        status: ProcessReconciliationStatus,
+        note: str | None,
+        reconciled_at: datetime,
+    ) -> ProcessHandoffReconciliationRecord:
+        """Record handoff-to-retrospective reconciliation idempotently without mutating 0020 handoff row."""
+        with self._store.transaction_scope() as conn:
+            existing = conn.execute(
+                "SELECT * FROM process_learning_handoff_reconciliations WHERE handoff_id = ?;",
+                (handoff_id,),
+            ).fetchone()
+            if existing is not None:
+                return ProcessHandoffReconciliationRecord.model_validate(dict(existing))
+            rec_id = new_handoff_reconciliation_id()
+            conn.execute(
+                """
+                INSERT INTO process_learning_handoff_reconciliations (
+                    reconciliation_id, handoff_id, task_id, run_id,
+                    retrospective_id, status, note, reconciled_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    rec_id,
+                    handoff_id,
+                    task_id,
+                    run_id,
+                    retrospective_id,
+                    status,
+                    note,
+                    reconciled_at.isoformat(),
+                ),
+            )
+            saved = conn.execute(
+                "SELECT * FROM process_learning_handoff_reconciliations WHERE handoff_id = ?;",
+                (handoff_id,),
+            ).fetchone()
+            assert saved is not None
+            return ProcessHandoffReconciliationRecord.model_validate(dict(saved))
+
+    def get_handoff_reconciliation(
+        self,
+        handoff_id: str,
+    ) -> ProcessHandoffReconciliationRecord | None:
+        """Fetch handoff reconciliation link by ``handoff_id``."""
+        with self._store.open_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM process_learning_handoff_reconciliations WHERE handoff_id = ?;",
+                (handoff_id,),
+            ).fetchone()
+            return ProcessHandoffReconciliationRecord.model_validate(dict(row)) if row is not None else None
+
+    def list_reconciliations(
+        self,
+        *,
+        task_id: str | None = None,
+    ) -> list[ProcessHandoffReconciliationRecord]:
+        """List handoff reconciliation rows optionally filtered by task_id."""
+        with self._store.open_connection() as conn:
+            if task_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM process_learning_handoff_reconciliations
+                    WHERE task_id = ?
+                    ORDER BY reconciled_at ASC;
+                    """,
+                    (task_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM process_learning_handoff_reconciliations ORDER BY reconciled_at ASC;"
+                ).fetchall()
+            return [ProcessHandoffReconciliationRecord.model_validate(dict(r)) for r in rows]
+
+    def list_terminal_tasks_without_cleanup(self) -> list[tuple[str, str | None]]:
+        """Detect terminal Tasks lacking any persisted post_task_cleanups row."""
+        with self._store.open_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT t.task_id, (
+                    SELECT r.run_id FROM runs r
+                    WHERE r.task_id = t.task_id
+                    ORDER BY COALESCE(r.finished_at, r.started_at, '') DESC, r.rowid DESC
+                    LIMIT 1
+                ) AS latest_run_id
+                FROM tasks t
+                LEFT JOIN post_task_cleanups c ON c.task_id = t.task_id
+                WHERE t.status IN ('COMPLETED', 'FAILED', 'CANCELLED')
+                  AND c.cleanup_id IS NULL
+                ORDER BY COALESCE(t.updated_at, t.created_at, '') ASC, t.task_id ASC;
+                """
+            ).fetchall()
+            return [(str(r["task_id"]), r["latest_run_id"]) for r in rows]

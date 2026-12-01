@@ -20,6 +20,7 @@ from core.contracts.references import ChecklistItem, ConnectionRef, Notification
 from core.contracts.run import Run, RunErrorRef, RunTelemetryRef
 from core.contracts.session import Session
 from core.contracts.task import Task, TaskStatus
+from engines.connections import EngineConnectionRef
 from storage.db.connection import (
     SQLiteConfig,
     open_sqlite_connection,
@@ -245,6 +246,31 @@ def _row_to_connection(row: sqlite3.Row) -> ConnectionRef:
             "model_id": row["model_id"],
             "project_ref": row["project_ref"],
             "credential_ref": row["credential_ref"],
+        }
+    )
+
+
+def _row_to_engine_connection(row: sqlite3.Row) -> EngineConnectionRef:
+    """Rehydrate and validate full non-secret ``EngineConnectionRef`` metadata."""
+    keys = set(row.keys())
+    return EngineConnectionRef.model_validate(
+        {
+            "connection_id": row["connection_id"],
+            "provider_id": row["provider_id"],
+            "adapter_id": row["adapter_id"] if "adapter_id" in keys else None,
+            "display_name": row["display_name"] if "display_name" in keys else None,
+            "account_ref": row["account_ref"] if "account_ref" in keys else None,
+            "project_ref": row["project_ref"],
+            "credential_ref": row["credential_ref"],
+            "endpoint_url": row["endpoint_url"] if "endpoint_url" in keys else None,
+            "default_model_id": row["model_id"],
+            "enabled": bool(int(row["enabled"])) if "enabled" in keys and row["enabled"] is not None else True,
+            "priority": int(row["priority"]) if "priority" in keys and row["priority"] is not None else 100,
+            "quota_scope_note": (
+                str(row["quota_scope_note"])
+                if "quota_scope_note" in keys and row["quota_scope_note"] is not None
+                else "unknown"
+            ),
         }
     )
 
@@ -1262,6 +1288,124 @@ class SQLiteMetadataRepository:
         with self._store.open_connection() as conn:
             rows = conn.execute(query, tuple(params)).fetchall()
             return [_row_to_connection(row) for row in rows]
+
+    def upsert_engine_connection(self, connection: EngineConnectionRef) -> EngineConnectionRef:
+        """Persist full non-secret ``EngineConnectionRef`` metadata safely to ``connections``."""
+        try:
+            validated = EngineConnectionRef.model_validate_json(connection.model_dump_json())
+            if validated.credential_ref is not None:
+                reject_secret_text(validated.credential_ref, "credential_ref")
+        except (ValidationError, ValueError) as exc:
+            raise SecretViolationError(
+                f"Rejected unsafe EngineConnectionRef: {exc}",
+                entity_id=getattr(connection, "connection_id", None),
+            ) from exc
+
+        with self._store.open_connection() as conn:
+            with sqlite_transaction(conn, immediate=True):
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO connections (
+                            provider_id, connection_id, model_id, project_ref, credential_ref,
+                            adapter_id, display_name, account_ref, endpoint_url, enabled,
+                            priority, quota_scope_note
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(provider_id, connection_id) DO UPDATE SET
+                            model_id = excluded.model_id,
+                            project_ref = excluded.project_ref,
+                            credential_ref = excluded.credential_ref,
+                            adapter_id = excluded.adapter_id,
+                            display_name = excluded.display_name,
+                            account_ref = excluded.account_ref,
+                            endpoint_url = excluded.endpoint_url,
+                            enabled = excluded.enabled,
+                            priority = excluded.priority,
+                            quota_scope_note = excluded.quota_scope_note;
+                        """,
+                        (
+                            validated.provider_id,
+                            validated.connection_id,
+                            validated.default_model_id,
+                            validated.project_ref,
+                            validated.credential_ref,
+                            validated.adapter_id,
+                            validated.display_name,
+                            validated.account_ref,
+                            validated.endpoint_url,
+                            1 if validated.enabled else 0,
+                            validated.priority,
+                            validated.quota_scope_note,
+                        ),
+                    )
+                except sqlite3.Error as exc:
+                    raise _map_sqlite_error(exc, entity_id=validated.connection_id) from exc
+
+                row = conn.execute(
+                    "SELECT * FROM connections WHERE provider_id = ? AND connection_id = ?;",
+                    (validated.provider_id, validated.connection_id),
+                ).fetchone()
+                assert row is not None
+                return _row_to_engine_connection(row)
+
+    def get_engine_connection(
+        self,
+        provider_id: str,
+        connection_id: str,
+    ) -> EngineConnectionRef | None:
+        """Fetch persisted non-secret ``EngineConnectionRef`` by provider and connection ID."""
+        with self._store.open_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM connections WHERE provider_id = ? AND connection_id = ?;",
+                (provider_id, connection_id),
+            ).fetchone()
+            return _row_to_engine_connection(row) if row is not None else None
+
+    def list_engine_connections(
+        self,
+        *,
+        provider_id: str | None = None,
+        enabled_only: bool = False,
+    ) -> list[EngineConnectionRef]:
+        """List persisted ``EngineConnectionRef`` rows ordered by priority then connection_id."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if provider_id is not None:
+            clauses.append("provider_id = ?")
+            params.append(provider_id)
+        if enabled_only:
+            clauses.append("enabled = 1")
+        where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        query = (
+            f"SELECT * FROM connections {where_sql}"
+            "ORDER BY priority ASC, provider_id ASC, connection_id ASC;"
+        )
+        with self._store.open_connection() as conn:
+            rows = conn.execute(query, tuple(params)).fetchall()
+            return [_row_to_engine_connection(row) for row in rows]
+
+    def set_connection_enabled(
+        self,
+        provider_id: str,
+        connection_id: str,
+        enabled: bool,
+    ) -> EngineConnectionRef | None:
+        """Enable or disable a stored connection atomically and return updated record."""
+        with self._store.open_connection() as conn:
+            with sqlite_transaction(conn, immediate=True):
+                conn.execute(
+                    """
+                    UPDATE connections
+                    SET enabled = ?
+                    WHERE provider_id = ? AND connection_id = ?;
+                    """,
+                    (1 if enabled else 0, provider_id, connection_id),
+                )
+                row = conn.execute(
+                    "SELECT * FROM connections WHERE provider_id = ? AND connection_id = ?;",
+                    (provider_id, connection_id),
+                ).fetchone()
+                return _row_to_engine_connection(row) if row is not None else None
 
 
 class SQLiteRepositoryStore:

@@ -112,6 +112,7 @@ def _row_to_queue_entry(row: sqlite3.Row) -> QueueEntry:
 
 def _row_to_lease(row: sqlite3.Row) -> ExecutionLease:
     """Rehydrate ``ExecutionLease`` from SQLite row."""
+    keys = set(row.keys())
     return ExecutionLease.model_validate(
         {
             "lease_id": row["lease_id"],
@@ -126,8 +127,14 @@ def _row_to_lease(row: sqlite3.Row) -> ExecutionLease:
             "quota_bucket_key": row["quota_bucket_key"],
             "state": row["state"],
             "quota_units_reserved": int(row["quota_units_reserved"]),
+            "fencing_token": (
+                int(row["fencing_token"])
+                if "fencing_token" in keys and row["fencing_token"] is not None
+                else 1
+            ),
             "acquired_at": row["acquired_at"],
             "expires_at": row["expires_at"],
+            "last_heartbeat_at": row["last_heartbeat_at"] if "last_heartbeat_at" in keys else None,
             "started_at": row["started_at"],
             "released_at": row["released_at"],
             "release_reason": row["release_reason"],
@@ -545,12 +552,28 @@ class _SQLiteSchedulerTransactionContext:
         )
         self._conn.execute(
             """
+            INSERT INTO scheduler_fencing_sequence (id, current_token)
+            VALUES (1, 0)
+            ON CONFLICT(id) DO NOTHING;
+            """
+        )
+        self._conn.execute(
+            "UPDATE scheduler_fencing_sequence SET current_token = current_token + 1 WHERE id = 1;"
+        )
+        seq_row = self._conn.execute(
+            "SELECT current_token FROM scheduler_fencing_sequence WHERE id = 1;"
+        ).fetchone()
+        assert seq_row is not None
+        next_fencing_token = int(seq_row["current_token"])
+
+        self._conn.execute(
+            """
             INSERT INTO scheduler_execution_leases (
                 lease_id, queue_entry_id, task_id, run_id, worker_id, owner_token,
                 provider_id, connection_id, model_id, quota_bucket_key, state,
-                quota_units_reserved, acquired_at, expires_at, started_at, released_at,
-                release_reason, record_version
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                quota_units_reserved, fencing_token, acquired_at, expires_at,
+                last_heartbeat_at, started_at, released_at, release_reason, record_version
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 lease.lease_id,
@@ -565,8 +588,10 @@ class _SQLiteSchedulerTransactionContext:
                 lease.quota_bucket_key,
                 lease.state,
                 lease.quota_units_reserved,
+                next_fencing_token,
                 lease.acquired_at.isoformat(),
                 lease.expires_at.isoformat(),
+                lease.last_heartbeat_at.isoformat() if lease.last_heartbeat_at else None,
                 None,
                 None,
                 None,
@@ -958,3 +983,150 @@ class SQLiteSchedulerRepository:
                     "SELECT * FROM scheduled_tasks ORDER BY scheduled_at ASC, schedule_id ASC;"
                 ).fetchall()
             return [_row_to_schedule(r) for r in rows]
+
+    def renew_lease_heartbeat(
+        self,
+        *,
+        lease_id: str,
+        owner_token: str,
+        expected_fencing_token: int,
+        new_expires_at: datetime,
+        now: datetime,
+    ) -> ExecutionLease:
+        """Renew an active/reserved lease atomically only when owner & fencing_token match."""
+        with self._store.transaction_scope() as conn:
+            row = conn.execute(
+                "SELECT * FROM scheduler_execution_leases WHERE lease_id = ?;",
+                (lease_id,),
+            ).fetchone()
+            if row is None:
+                raise SchedulerPersistenceError(
+                    "LEASE_NOT_FOUND",
+                    f"Execution lease '{lease_id}' does not exist.",
+                )
+            lease = _row_to_lease(row)
+            if lease.owner_token != owner_token:
+                raise SchedulerConflictError(
+                    "LEASE_OWNERSHIP_MISMATCH",
+                    f"Caller owner_token does not own lease '{lease_id}'.",
+                )
+            if lease.fencing_token != expected_fencing_token:
+                raise SchedulerConflictError(
+                    "STALE_LEASE_FENCING_REJECTED",
+                    (
+                        f"Lease '{lease_id}' fencing_token mismatch: expected {expected_fencing_token}, "
+                        f"current {lease.fencing_token}."
+                    ),
+                )
+            if lease.state not in {"RESERVED", "ACTIVE"}:
+                raise SchedulerConflictError(
+                    "STALE_LEASE_FENCING_REJECTED",
+                    f"Lease '{lease_id}' is in terminal state '{lease.state}' and cannot be renewed.",
+                )
+            if lease.expires_at <= now:
+                raise SchedulerConflictError(
+                    "LEASE_ALREADY_EXPIRED",
+                    f"Lease '{lease_id}' expired at {lease.expires_at.isoformat()}.",
+                )
+            cur = conn.execute(
+                """
+                UPDATE scheduler_execution_leases
+                SET expires_at = ?,
+                    last_heartbeat_at = ?,
+                    record_version = record_version + 1
+                WHERE lease_id = ? AND record_version = ? AND fencing_token = ?;
+                """,
+                (
+                    new_expires_at.isoformat(),
+                    now.isoformat(),
+                    lease_id,
+                    lease.record_version,
+                    expected_fencing_token,
+                ),
+            )
+            if cur.rowcount != 1:
+                raise SchedulerConflictError(
+                    "STALE_LEASE_VERSION",
+                    f"Concurrent modification detected renewing lease '{lease_id}'.",
+                )
+            updated_row = conn.execute(
+                "SELECT * FROM scheduler_execution_leases WHERE lease_id = ?;",
+                (lease_id,),
+            ).fetchone()
+            assert updated_row is not None
+            return _row_to_lease(updated_row)
+
+    def validate_active_lease(
+        self,
+        *,
+        lease_id: str,
+        task_id: str | None = None,
+        run_id: str | None = None,
+        owner_token: str | None = None,
+        expected_fencing_token: int | None = None,
+        now: datetime,
+    ) -> tuple[bool, str, ExecutionLease | None]:
+        """Validate read-only lease state, ownership, TTL, and fencing token."""
+        with self._store.open_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM scheduler_execution_leases WHERE lease_id = ?;",
+                (lease_id,),
+            ).fetchone()
+            if row is None:
+                return False, "LEASE_NOT_FOUND", None
+            lease = _row_to_lease(row)
+            if task_id is not None and lease.task_id != task_id:
+                return False, "LEASE_TASK_MISMATCH", lease
+            if run_id is not None and lease.run_id is not None and lease.run_id != run_id:
+                return False, "LEASE_RUN_MISMATCH", lease
+            if owner_token is not None and lease.owner_token != owner_token:
+                return False, "LEASE_OWNERSHIP_MISMATCH", lease
+            if expected_fencing_token is not None and lease.fencing_token != expected_fencing_token:
+                return False, "STALE_LEASE_FENCING_REJECTED", lease
+            if lease.state not in {"RESERVED", "ACTIVE"}:
+                return False, "LEASE_NOT_ACTIVE", lease
+            if lease.expires_at <= now:
+                return False, "LEASE_EXPIRED", lease
+            if task_id is not None:
+                newer = conn.execute(
+                    """
+                    SELECT MAX(fencing_token) AS max_tok
+                    FROM scheduler_execution_leases
+                    WHERE task_id = ? AND state IN ('RESERVED', 'ACTIVE');
+                    """,
+                    (task_id,),
+                ).fetchone()
+                if newer is not None and newer["max_tok"] is not None:
+                    if int(newer["max_tok"]) > lease.fencing_token:
+                        return False, "STALE_LEASE_FENCING_REJECTED", lease
+            return True, "OK", lease
+
+    def get_latest_lease_for_task(
+        self,
+        task_id: str,
+        *,
+        run_id: str | None = None,
+    ) -> ExecutionLease | None:
+        """Fetch latest ExecutionLease recorded for ``task_id`` and optional ``run_id``."""
+        with self._store.open_connection() as conn:
+            if run_id is not None:
+                row = conn.execute(
+                    """
+                    SELECT * FROM scheduler_execution_leases
+                    WHERE task_id = ? AND run_id = ?
+                    ORDER BY fencing_token DESC, acquired_at DESC
+                    LIMIT 1;
+                    """,
+                    (task_id, run_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT * FROM scheduler_execution_leases
+                    WHERE task_id = ?
+                    ORDER BY fencing_token DESC, acquired_at DESC
+                    LIMIT 1;
+                    """,
+                    (task_id,),
+                ).fetchone()
+            return _row_to_lease(row) if row is not None else None

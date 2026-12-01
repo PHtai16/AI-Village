@@ -237,6 +237,24 @@ class ProcessLearningHandoffRecord(BaseModel):
     created_at: datetime
 
 
+ProcessReconciliationStatus = Literal["RECONCILED", "FAILED"]
+
+
+class ProcessHandoffReconciliationRecord(BaseModel):
+    """Separate reconciliation link connecting an immutable handoff to its TaskRetrospective."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reconciliation_id: str
+    handoff_id: ProcessHandoffId
+    task_id: TaskId
+    run_id: RunId | None = None
+    retrospective_id: str | None = None
+    status: ProcessReconciliationStatus
+    note: str | None = None
+    reconciled_at: datetime
+
+
 class PostTaskCleanupRecord(BaseModel):
     """Persisted master cleanup record for one finished Task or Run."""
 

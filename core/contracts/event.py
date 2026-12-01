@@ -87,9 +87,13 @@ EventType = Literal[
     "scheduler.execution_released",
     "scheduler.execution_blocked",
     "scheduler.lease_expired",
+    "scheduler.lease_renewed",
+    "scheduler.fencing_rejected",
     "scheduler.schedule_registered",
     "scheduler.key_rotation_blocked",
     "resources.policy_registered",
+    "resources.budget_reserved",
+    "resources.budget_released",
     "resources.ledger_recorded",
     "resources.budget_warning_triggered",
     "resources.budget_critical_triggered",
@@ -140,6 +144,8 @@ EventType = Literal[
     "team.stale_detected",
     "team.missing_capability",
     "engine.event_forwarded",
+    "runtime.startup_recovery_recorded",
+    "runtime.pipeline_step_recorded",
     "runtime.error",
 ]
 
