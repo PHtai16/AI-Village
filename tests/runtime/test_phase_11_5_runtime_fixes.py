@@ -465,3 +465,29 @@ def test_regression_budget_approval_gate_creates_valid_approval_request(tmp_path
         assert apr.policy_snapshot.reason_code == "APPROVAL_REQUIRED"
     finally:
         shutdown_application(c)
+
+
+def test_regression_preflight_failed_pending_run_cleanly_terminalizes_without_cleanup_error(
+    tmp_path: Path,
+) -> None:
+    """Preflight rejection returning target FAILED on a PENDING run must terminalize cleanly instead of CleanupStateError."""
+    adapter = _StrictDirectoryCheckingAdapter()
+    reg = EngineRegistry()
+    reg.register_adapter(adapter, set_default_for_provider=True)
+    c = build_application_container(_cfg(tmp_path, "preflight_fail"), overrides=ApplicationOverrides(engine_registry=reg))
+    auth = _op_auth()
+    try:
+        res = c.coordinator.execute_pipeline(
+            PipelineExecutionRequest(
+                prompt="Request exceeding worker manifest timeout cap",
+                timeout_seconds=150.0,
+                auth_context=auth,
+                timestamp=_utc(12, 0),
+            )
+        )
+        assert not adapter.calls
+        assert res.task_status == "FAILED"
+        assert res.run_status == "FAILED"
+        assert res.cleanup_status in {"COMPLETED", "SKIPPED"}
+    finally:
+        shutdown_application(c)

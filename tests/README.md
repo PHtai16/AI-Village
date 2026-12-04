@@ -81,6 +81,7 @@ python -m pytest tests/quality -v
 python -m pytest tests/tools -v
 $env:AI_VILLAGE_RUN_LIVE="1"; python -m pytest tests/integration/test_phase_13_gate_h_ui_e2e.py -k live -v
 $env:AI_VILLAGE_RUN_LIVE="1"; python -m pytest tests/tools/test_code_and_mcp_tools.py -k live -v
+$env:AI_VILLAGE_RUN_LIVE="1"; python -m pytest tests/acceptance -v -s
 $env:CREWAI_DISABLE_TELEMETRY="true"; $env:OTEL_SDK_DISABLED="true"; .runtime/crewai-bench-venv/Scripts/python.exe -m pytest tests/benchmarks/p03_02/test_crewai_evaluation_unit.py -v
 ```
 

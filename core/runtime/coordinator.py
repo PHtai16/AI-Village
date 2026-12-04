@@ -1080,6 +1080,32 @@ class ApplicationCoordinator:
                     comp_ctx,
                     expected_task_version=refreshed_t.version,
                 )
+            elif stored_run.run.status == "PENDING":
+                pending_run_target = "CANCELLED" if target_run_status == "CANCELLED" else "FAILED"
+                pending_task_target: TaskStatus = (
+                    "CANCELLED"
+                    if target_run_status == "CANCELLED"
+                    else (target_task_status if target_task_status in {"BLOCKED", "FAILED"} else "FAILED")
+                )
+                self._workflow.apply_run_transition(
+                    run_id,
+                    pending_run_target,
+                    ctx,
+                    expected_run_version=stored_run.version,
+                )
+                self._workflow.apply_task_transition(
+                    task_id,
+                    pending_task_target,
+                    TransitionContext(
+                        actor_id=auth_context.actor_id,
+                        actor_kind=_to_transition_actor_kind(auth_context.actor_kind),
+                        timestamp=self._next_ts(floor=ts),
+                        reason=error_message or f"Task {pending_task_target.lower()} before run start.",
+                        execution_evidence=exec_ev,
+                        correlation_id=corr_id,
+                    ),
+                    expected_task_version=stored_task.version,
+                )
             elif target_run_status == "TIMED_OUT":
                 self._workflow.apply_paired_transition(
                     "timeout",
@@ -1100,36 +1126,15 @@ class ApplicationCoordinator:
                     expected_run_version=stored_run.version,
                 )
             else:
-                if stored_run.run.status == "PENDING" and target_task_status == "BLOCKED":
-                    self._workflow.apply_run_transition(
-                        run_id,
-                        "FAILED",
-                        ctx,
-                        expected_run_version=stored_run.version,
-                    )
-                    self._workflow.apply_task_transition(
-                        task_id,
-                        "BLOCKED",
-                        TransitionContext(
-                            actor_id=auth_context.actor_id,
-                            actor_kind=_to_transition_actor_kind(auth_context.actor_kind),
-                            timestamp=self._next_ts(floor=ts),
-                            reason=error_message or "Task blocked.",
-                            execution_evidence=exec_ev,
-                            correlation_id=corr_id,
-                        ),
-                        expected_task_version=stored_task.version,
-                    )
-                else:
-                    self._workflow.apply_paired_transition(
-                        "fail",
-                        task_id,
-                        run_id,
-                        ctx,
-                        expected_task_version=stored_task.version,
-                        expected_run_version=stored_run.version,
-                        target_task_status=target_task_status if target_task_status in {"FAILED", "BLOCKED"} else "FAILED",
-                    )
+                self._workflow.apply_paired_transition(
+                    "fail",
+                    task_id,
+                    run_id,
+                    ctx,
+                    expected_task_version=stored_task.version,
+                    expected_run_version=stored_run.version,
+                    target_task_status=target_task_status if target_task_status in {"FAILED", "BLOCKED"} else "FAILED",
+                )
 
         # Release budget reservations (non-succeeded or leftover remainder) & Scheduler lease
         if target_run_status != "SUCCEEDED":
