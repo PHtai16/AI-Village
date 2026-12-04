@@ -738,11 +738,12 @@ class ApplicationReadService:
         entries = self._journal.read_entries(
             task_id=task_id,
             run_id=run_id,
-            actor_id=actor_id,
             event_type=event_type,  # type: ignore[arg-type]
             after_sequence=after_sequence if after_sequence > 0 else None,
-            limit=limit,
+            limit=None if actor_id else limit,
         )
+        if actor_id is not None:
+            entries = [entry for entry in entries if entry.event.actor_id == actor_id][:limit]
         timeline = project_activity_timeline(entries)
         return TaskTimelineDTO(
             task_id=task_id or "task_00000000",
@@ -1375,7 +1376,17 @@ class ApplicationReadService:
                 return True
             return any(needle in (p or "").lower() for p in parts)
 
-        if entity_type in (None, "project") and hasattr(self._metadata, "list_projects"):
+        actor_kind = getattr(auth_context, "actor_kind", "")
+        allowed_actions = list(getattr(auth_context, "allowed_actions", []) or [])
+        is_privileged = actor_kind in ("human_operator", "master_agent") or "*" in allowed_actions
+        assigned_tasks = set(getattr(auth_context, "assigned_task_ids", []) or [])
+
+        def _can_see_task(tid: str | None) -> bool:
+            if is_privileged:
+                return True
+            return bool(tid and tid in assigned_tasks)
+
+        if entity_type in (None, "project") and hasattr(self._metadata, "list_projects") and is_privileged:
             for p in self._metadata.list_projects():
                 if _matches(p.project_id, p.name, p.description):
                     hits.append(
@@ -1391,7 +1402,7 @@ class ApplicationReadService:
 
         if entity_type in (None, "task"):
             for t in self._tasks.list_tasks():
-                if _matches(t.task_id, t.title, t.description, t.status, t.project_id):
+                if _can_see_task(t.task_id) and _matches(t.task_id, t.title, t.description, t.status, t.project_id):
                     hits.append(
                         GlobalSearchHitDTO(
                             entity_type="task",
@@ -1405,7 +1416,7 @@ class ApplicationReadService:
 
         if entity_type in (None, "run") and hasattr(self._runs, "list_runs"):
             for r in self._runs.list_runs(limit=100):
-                if _matches(r.run_id, r.task_id, r.status, r.model_id, r.provider_id):
+                if _can_see_task(r.task_id) and _matches(r.run_id, r.task_id, r.status, r.model_id, r.provider_id):
                     hits.append(
                         GlobalSearchHitDTO(
                             entity_type="run",
@@ -1431,9 +1442,12 @@ class ApplicationReadService:
                         )
                     )
 
-        if entity_type in (None, "artifact"):
+        can_read_vault = is_privileged or ("vault.read" in allowed_actions)
+        if entity_type in (None, "artifact") and (can_read_vault or entity_type == "artifact"):
             for a in self._artifact_vault.list_artifacts(auth_context=auth_context, timestamp=now_ts):
-                if _matches(a.artifact_id, a.logical_key, a.relative_path, a.task_id, a.verification_status):
+                if _can_see_task(a.task_id) and _matches(
+                    a.artifact_id, a.logical_key, a.relative_path, a.task_id, a.verification_status
+                ):
                     hits.append(
                         GlobalSearchHitDTO(
                             entity_type="artifact",
@@ -1448,7 +1462,7 @@ class ApplicationReadService:
         if entity_type in (None, "meeting") and self._collaboration_repo is not None:
             for sm in self._collaboration_repo.list_meetings():
                 m = sm.meeting
-                if _matches(m.meeting_id, m.agenda, m.task_id, m.status):
+                if _can_see_task(m.task_id) and _matches(m.meeting_id, m.agenda, m.task_id, m.status):
                     hits.append(
                         GlobalSearchHitDTO(
                             entity_type="meeting",
