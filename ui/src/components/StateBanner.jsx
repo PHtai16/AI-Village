@@ -1,16 +1,22 @@
+import { getStatusMeta } from '../lib/statusLabels.js';
+
 export function LoadingState({ label = 'Đang tải dữ liệu...' }) {
   return (
-    <div className="state-box state-loading" role="status">
-      {label}
+    <div className="state-box state-loading" role="status" aria-live="polite">
+      <span className="spinner-dot" aria-hidden="true" />
+      <span>{label}</span>
     </div>
   );
 }
 
-export function EmptyState({ title = 'Chưa có dữ liệu', description = '' }) {
+export function EmptyState({ title = 'Chưa có dữ liệu', description = '', action = null }) {
   return (
     <div className="state-box state-empty">
-      <strong>{title}</strong>
-      {description ? <p>{description}</p> : null}
+      <div className="state-content">
+        <strong>{title}</strong>
+        {description ? <p className="muted-text" style={{ margin: '0.25rem 0 0' }}>{description}</p> : null}
+      </div>
+      {action ? <div className="state-action">{action}</div> : null}
     </div>
   );
 }
@@ -18,8 +24,11 @@ export function EmptyState({ title = 'Chưa có dữ liệu', description = '' }
 export function ErrorState({ message = 'Đã xảy ra lỗi khi tải dữ liệu.', onRetry }) {
   return (
     <div className="state-box state-error" role="alert">
-      <div>
-        <strong>Lỗi hệ thống:</strong> {message}
+      <div className="state-content">
+        <span className="status-dot dot-danger" aria-hidden="true" />
+        <div>
+          <strong>Lỗi hệ thống:</strong> {message}
+        </div>
       </div>
       {onRetry ? (
         <button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>
@@ -36,17 +45,16 @@ export function UnavailableState({ message = 'Dịch vụ hiện không khả d�
 
 export function StatusBadge({ status }) {
   const normalized = String(status || 'UNKNOWN').toUpperCase();
-  let tone = 'neutral';
-  if (['COMPLETED', 'SUCCEEDED', 'VERIFIED_PASS', 'VERIFIED_AVAILABLE', 'APPROVED', 'ACTIVE', 'LIVE', 'DECIDED', 'CLOSED'].includes(normalized)) {
-    tone = 'success';
-  } else if (['RUNNING', 'ASSIGNED', 'IN_PROGRESS', 'OPEN', 'RECONNECTING'].includes(normalized)) {
-    tone = 'info';
-  } else if (['WAITING_APPROVAL', 'WAITING_INPUT', 'PENDING', 'CONFIGURED_NOT_CHECKED', 'DEGRADED', 'UNVERIFIED'].includes(normalized)) {
-    tone = 'warn';
-  } else if (['FAILED', 'BLOCKED', 'CANCELLED', 'TIMED_OUT', 'VERIFIED_FAIL', 'REJECTED', 'DISCONNECTED', 'UNAVAILABLE', 'OFFLINE', 'TRASHED', 'DISABLED'].includes(normalized)) {
-    tone = 'danger';
-  }
-  return <span className={`badge badge-${tone}`}>{normalized}</span>;
+  const meta = getStatusMeta(normalized);
+  return (
+    <span
+      className={`badge badge-${meta.tone}`}
+      title={`${meta.labelVi}: ${meta.descVi}`}
+    >
+      <span className={`badge-indicator indicator-${meta.tone}`} aria-hidden="true" />
+      <span>{normalized}</span>
+    </span>
+  );
 }
 
 export function formatMetricOrUnavailable(value, suffix = '') {

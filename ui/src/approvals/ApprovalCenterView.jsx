@@ -3,6 +3,11 @@ import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
 import { EmptyState, ErrorState, StatusBadge, formatDateTime } from '../components/StateBanner.jsx';
 
+const QUICK_RATIONALES = [
+  'Đã rà soát phạm vi và bằng chứng hợp lệ',
+  'Từ chối do cần bổ sung xác minh an toàn trước khi chạy',
+];
+
 export function ApprovalCenterView({ routeParams }) {
   const { actionInbox, approvals, notifications, decideApproval, ackNotification, refreshAll } = useMissionControl();
   const [activeTab, setActiveTab] = useState(routeParams.get('tab') || 'inbox');
@@ -61,7 +66,7 @@ export function ApprovalCenterView({ routeParams }) {
           className={activeTab === 'approvals' ? 'tab-btn active' : 'tab-btn'}
           onClick={() => setActiveTab('approvals')}
         >
-          Approval Center ({approvals.length})
+          Approval Center ({approvals.filter((a) => a.status === 'PENDING').length} chờ)
         </button>
         <button
           type="button"
@@ -76,20 +81,21 @@ export function ApprovalCenterView({ routeParams }) {
 
       {activeTab === 'inbox' ? (
         <section className="panel" data-component-id="mc.action_inbox">
-          <h2>Đầu việc cần người vận hành quyết định</h2>
+          <h2>Action Inbox — Đầu việc bắt buộc phản hồi</h2>
           {actionInbox.length === 0 ? (
-            <EmptyState title="Không có đầu việc chờ xử lý" />
+            <EmptyState title="Không có yêu cầu nào đang chờ quyết định" />
           ) : (
             <ul className="compact-list">
               {actionInbox.map((item) => (
                 <li key={item.item_id} className="list-row">
                   <div>
                     <div className="row-title">
-                      <StatusBadge status={item.kind} /> <StatusBadge status={item.severity} />{' '}
+                      <StatusBadge status={item.severity} />
+                      <StatusBadge status={item.kind} />
                       <strong>{item.title}</strong>
                     </div>
                     <div className="muted-text">{item.summary}</div>
-                    <div className="muted-text">
+                    <div className="muted-text tabular-nums">
                       Hành động yêu cầu: <code>{item.required_action}</code> · {formatDateTime(item.created_at)}
                     </div>
                   </div>
@@ -117,45 +123,75 @@ export function ApprovalCenterView({ routeParams }) {
           ) : (
             <div className="stack-gap">
               {approvals.map((apr) => (
-                <div key={apr.approval_id} className="approval-card">
+                <div
+                  key={apr.approval_id}
+                  className={apr.status === 'PENDING' ? 'approval-card approval-pending' : 'approval-card'}
+                >
                   <div className="panel-header">
                     <div className="row-title">
                       <StatusBadge status={apr.status} />
                       <strong>{apr.action}</strong>
                       <code>{apr.approval_id}</code>
                     </div>
-                    <span className="muted-text">{formatDateTime(apr.requested_at)}</span>
+                    <span className="muted-text tabular-nums">{formatDateTime(apr.requested_at)}</span>
                   </div>
-                  <div>Tài nguyên mục tiêu: <code>{apr.target_resource}</code> · Người yêu cầu: {apr.requester_id}</div>
-                  <div className="risk-box">Tóm tắt rủi ro: {apr.risk_summary}</div>
+                  <div className="approval-meta-grid">
+                    <div>
+                      <span className="muted-text">Tài nguyên mục tiêu: </span>
+                      <code>{apr.target_resource}</code>
+                    </div>
+                    <div>
+                      <span className="muted-text">Người yêu cầu: </span>
+                      <strong>{apr.requester_id}</strong>
+                    </div>
+                  </div>
+                  <div className="risk-box">
+                    <strong>Đánh giá rủi ro:</strong> {apr.risk_summary}
+                  </div>
                   {apr.status === 'PENDING' ? (
-                    <div className="approval-actions">
-                      <input
-                        type="text"
-                        aria-label={`Lý do quyết định ${apr.approval_id}`}
-                        placeholder="Nhập lý do phê duyệt hoặc từ chối..."
-                        value={reasonByApproval[apr.approval_id] || ''}
-                        onChange={(e) =>
-                          setReasonByApproval((prev) => ({ ...prev, [apr.approval_id]: e.target.value }))
-                        }
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => handleDecision(apr.approval_id, 'APPROVED')}
-                      >
-                        Phê duyệt
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        onClick={() => handleDecision(apr.approval_id, 'REJECTED')}
-                      >
-                        Từ chối
-                      </button>
+                    <div className="stack-gap" style={{ marginTop: '0.5rem' }}>
+                      <div className="filter-chips" aria-label="Mẫu lý do nhanh">
+                        {QUICK_RATIONALES.map((tpl) => (
+                          <button
+                            key={tpl}
+                            type="button"
+                            className="filter-chip"
+                            onClick={() =>
+                              setReasonByApproval((prev) => ({ ...prev, [apr.approval_id]: tpl }))
+                            }
+                          >
+                            + {tpl}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="approval-actions">
+                        <input
+                          type="text"
+                          aria-label={`Lý do quyết định ${apr.approval_id}`}
+                          placeholder="Nhập lý do phê duyệt hoặc từ chối..."
+                          value={reasonByApproval[apr.approval_id] || ''}
+                          onChange={(e) =>
+                            setReasonByApproval((prev) => ({ ...prev, [apr.approval_id]: e.target.value }))
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => handleDecision(apr.approval_id, 'APPROVED')}
+                        >
+                          Phê duyệt
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() => handleDecision(apr.approval_id, 'REJECTED')}
+                        >
+                          Từ chối
+                        </button>
+                      </div>
                     </div>
                   ) : (
-                    <div className="muted-text">
+                    <div className="muted-text tabular-nums" style={{ marginTop: '0.45rem' }}>
                       Quyết định bởi <strong>{apr.decided_by || 'hệ thống'}</strong> lúc {formatDateTime(apr.decided_at)}:{' '}
                       {apr.decision_reason || '—'}
                     </div>
@@ -169,20 +205,20 @@ export function ApprovalCenterView({ routeParams }) {
 
       {activeTab === 'notifications' ? (
         <section className="panel" data-component-id="mc.notifications">
-          <h2>Trung tâm Thông báo (Chỉ đọc)</h2>
+          <h2>Thông báo hệ thống (Read-only Events)</h2>
           {notifications.length === 0 ? (
-            <EmptyState title="Chưa có thông báo nào" />
+            <EmptyState title="Không có thông báo" />
           ) : (
             <ul className="compact-list">
               {notifications.map((n) => (
                 <li key={n.notification_id} className="list-row">
                   <div>
                     <div className="row-title">
-                      <StatusBadge status={n.severity} /> <strong>{n.notification_type}</strong>{' '}
-                      <StatusBadge status={n.read ? 'READ' : 'UNREAD'} />
+                      <StatusBadge status={n.severity} /> <strong>{n.notification_type}</strong>
+                      {n.read ? <span className="muted-text">(Đã đọc)</span> : <span className="badge badge-info">Chưa đọc</span>}
                     </div>
-                    <div className="muted-text">
-                      {n.notification_id} · {formatDateTime(n.created_at)}
+                    <div className="muted-text tabular-nums">
+                      Task: {n.task_id || '—'} · {formatDateTime(n.created_at)}
                     </div>
                   </div>
                   <div className="row-actions">
@@ -190,11 +226,7 @@ export function ApprovalCenterView({ routeParams }) {
                       Mở đối tượng
                     </button>
                     {!n.read ? (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => ackNotification(n.notification_id)}
-                      >
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => ackNotification(n.notification_id)}>
                         Đã đọc
                       </button>
                     ) : null}

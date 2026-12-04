@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiClient } from '../lib/apiClient.js';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
+import { getStatusExplanation, isTerminalTaskStatus } from '../lib/statusLabels.js';
 import { EmptyState, ErrorState, LoadingState, StatusBadge, formatDateTime } from '../components/StateBanner.jsx';
 
 export function MasterChatView({ routeParams }) {
@@ -138,6 +139,11 @@ export function MasterChatView({ routeParams }) {
     }
   }
 
+  const isTaskTerminal = taskDetail ? isTerminalTaskStatus(taskDetail.status) : true;
+  const canPause = taskDetail?.status === 'RUNNING';
+  const canResume = Boolean(taskDetail && ['PAUSED', 'WAITING_INPUT', 'BLOCKED'].includes(taskDetail.status));
+  const canCancel = Boolean(taskDetail && !isTaskTerminal);
+
   return (
     <div className="chat-layout" data-component-id="mc.master_desk">
       <div className="page-header">
@@ -186,7 +192,7 @@ export function MasterChatView({ routeParams }) {
                     }}
                   >
                     <strong>{cv.title || cv.conversation_id}</strong>
-                    <span className="muted-text">{cv.linked_task_ids?.length || 0} nhiệm vụ</span>
+                    <span className="muted-text tabular-nums">{cv.linked_task_ids?.length || 0} nhiệm vụ</span>
                   </button>
                 </li>
               ))}
@@ -195,10 +201,10 @@ export function MasterChatView({ routeParams }) {
 
           {convDetail?.turns?.length ? (
             <div className="conv-turns">
-              <h3>Lịch sử tin nhắn</h3>
+              <h3>Lịch sử tin nhắn ({convDetail.turns.length})</h3>
               {convDetail.turns.map((turn) => (
                 <div key={turn.turn_id} className={`chat-bubble role-${turn.speaker_role}`}>
-                  <div className="bubble-meta">
+                  <div className="bubble-meta tabular-nums">
                     <strong>{turn.speaker_id}</strong> · {formatDateTime(turn.created_at)}
                   </div>
                   <div>{turn.content}</div>
@@ -271,6 +277,7 @@ export function MasterChatView({ routeParams }) {
                     <button
                       type="button"
                       className="chip-x"
+                      aria-label={`Gỡ ${att}`}
                       onClick={() => setAttachments((prev) => prev.filter((x) => x !== att))}
                     >
                       ×
@@ -279,7 +286,7 @@ export function MasterChatView({ routeParams }) {
                 ))}
               </div>
             ) : null}
-            <button type="submit" className="btn btn-primary" disabled={sending}>
+            <button type="submit" className="btn btn-primary" disabled={sending || !message.trim()}>
               {sending ? 'Đang gửi...' : 'Gửi cho Master'}
             </button>
           </form>
@@ -307,13 +314,14 @@ export function MasterChatView({ routeParams }) {
               <div className="row-title">
                 <StatusBadge status={taskDetail.status} /> <strong>{taskDetail.title}</strong>
               </div>
-              <div className="muted-text">
+              <div className="muted-text tabular-nums">
                 Task: <code>{taskDetail.task_id}</code> · Checklist:{' '}
                 <strong>
                   {checklist?.completed_count ?? taskDetail.checklist_completed_count} /{' '}
                   {checklist?.total_count ?? taskDetail.checklist_total_count} bước
                 </strong>
               </div>
+              <div className="muted-text">{getStatusExplanation(taskDetail.status)}</div>
 
               {checklist?.items?.length ? (
                 <ul className="compact-list">
@@ -336,16 +344,39 @@ export function MasterChatView({ routeParams }) {
                   onChange={(e) => setInterruptReason(e.target.value)}
                 />
                 <div className="row-actions">
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleInterrupt('PAUSE')}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!canPause}
+                    onClick={() => handleInterrupt('PAUSE')}
+                    title={canPause ? 'Tạm dừng tác vụ đang chạy' : 'Chỉ tạm dừng được khi Task đang ở trạng thái RUNNING'}
+                  >
                     Tạm dừng (Pause)
                   </button>
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleInterrupt('RESUME')}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!canResume}
+                    onClick={() => handleInterrupt('RESUME')}
+                    title={canResume ? 'Tiếp tục tác vụ' : 'Chỉ tiếp tục được khi Task đang PAUSED / WAITING_INPUT / BLOCKED'}
+                  >
                     Tiếp tục (Resume)
                   </button>
-                  <button type="button" className="btn btn-danger btn-sm" onClick={() => handleInterrupt('CANCEL')}>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={!canCancel}
+                    onClick={() => handleInterrupt('CANCEL')}
+                    title={canCancel ? 'Hủy tác vụ đang mở' : 'Không thể hủy tác vụ đã ở trạng thái kết thúc'}
+                  >
                     Hủy (Cancel)
                   </button>
                 </div>
+                {isTaskTerminal ? (
+                  <div className="muted-text" data-testid="terminal-control-lock-hint">
+                    Các nút can thiệp đã khóa an toàn do tác vụ đang ở trạng thái kết thúc ({taskDetail.status}).
+                  </div>
+                ) : null}
               </div>
 
               <div className="deep-links">
@@ -371,7 +402,7 @@ export function MasterChatView({ routeParams }) {
                   <ul className="timeline-list">
                     {timeline.slice(-6).reverse().map((ev) => (
                       <li key={ev.event_id} className="timeline-item">
-                        <span className="seq-tag">#{ev.sequence_number}</span>
+                        <span className="seq-tag tabular-nums">#{ev.sequence_number}</span>
                         <span className="mono">{ev.event_type}</span>
                         <span>{ev.summary}</span>
                       </li>

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../lib/apiClient.js';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
+import { classifyTimelineSeverity, getStatusExplanation, isTerminalTaskStatus } from '../lib/statusLabels.js';
 import {
   EmptyState,
   ErrorState,
@@ -20,11 +21,39 @@ const KANBAN_COLUMNS = [
   { id: 'COMPLETED', title: 'Hoàn thành', statuses: ['COMPLETED', 'CANCELLED'], defaultTarget: 'COMPLETED' },
 ];
 
+const STATUS_FILTER_OPTIONS = [
+  { id: '', label: 'Tất cả' },
+  { id: 'RUNNING', label: 'Đang chạy' },
+  { id: 'ISSUE', label: 'Sự cố / Chờ' },
+  { id: 'COMPLETED', label: 'Hoàn thành' },
+];
+
+const JOURNAL_FILTER_OPTIONS = [
+  { id: 'ALL', label: 'Tất cả' },
+  { id: 'WARN_ERROR', label: 'Lỗi & Cảnh báo' },
+  { id: 'TASK', label: 'Trạng thái Task' },
+  { id: 'GOVERNANCE', label: 'Phê duyệt & Quyền' },
+  { id: 'QA_VAULT', label: 'QA & Artifact' },
+];
+
+function matchesTaskStatusFilter(task, filterId) {
+  if (!filterId) return true;
+  if (filterId === 'RUNNING') return task.status === 'RUNNING' || task.status === 'ASSIGNED';
+  if (filterId === 'ISSUE') {
+    return ['BLOCKED', 'FAILED', 'TIMED_OUT', 'WAITING_APPROVAL', 'WAITING_INPUT'].includes(task.status);
+  }
+  if (filterId === 'COMPLETED') return task.status === 'COMPLETED';
+  return task.status === filterId;
+}
+
 export function TaskDashboardView({ routeParams }) {
-  const { tasks, projects, refreshAll, lastSequence } = useMissionControl();
+  const { tasks, projects, actionInbox, refreshAll, lastSequence } = useMissionControl();
   const [selectedTaskId, setSelectedTaskId] = useState(routeParams.get('task') || '');
   const [activeTab, setActiveTab] = useState(routeParams.get('tab') || 'checklist');
   const [projectFilter, setProjectFilter] = useState(routeParams.get('project') || '');
+  const [statusFilter, setStatusFilter] = useState(routeParams.get('status') || '');
+  const [journalCategory, setJournalCategory] = useState('ALL');
+  const [journalQuery, setJournalQuery] = useState('');
 
   const [taskDetail, setTaskDetail] = useState(null);
   const [checklist, setChecklist] = useState(null);
@@ -42,16 +71,35 @@ export function TaskDashboardView({ routeParams }) {
     const paramTask = routeParams.get('task');
     const paramTab = routeParams.get('tab');
     const paramProj = routeParams.get('project');
+    const paramStatus = routeParams.get('status');
     if (paramTask) setSelectedTaskId(paramTask);
     if (paramTab) setActiveTab(paramTab);
     if (paramProj !== null) setProjectFilter(paramProj);
+    if (paramStatus !== null) setStatusFilter(paramStatus);
   }, [routeParams]);
 
+  const filteredTasks = useMemo(
+    () =>
+      tasks.filter((t) => {
+        if (projectFilter && t.project_id !== projectFilter) return false;
+        return matchesTaskStatusFilter(t, statusFilter);
+      }),
+    [tasks, projectFilter, statusFilter]
+  );
+
   useEffect(() => {
-    if (!selectedTaskId && tasks.length > 0) {
-      setSelectedTaskId(tasks[0].task_id);
+    if (!selectedTaskId && filteredTasks.length > 0) {
+      setSelectedTaskId(filteredTasks[0].task_id);
+    } else if (
+      selectedTaskId &&
+      statusFilter &&
+      !routeParams.get('task') &&
+      filteredTasks.length > 0 &&
+      !filteredTasks.some((t) => t.task_id === selectedTaskId)
+    ) {
+      setSelectedTaskId(filteredTasks[0].task_id);
     }
-  }, [selectedTaskId, tasks]);
+  }, [selectedTaskId, filteredTasks, statusFilter, routeParams]);
 
   const loadTaskDetails = useCallback(async () => {
     setLoading(true);
@@ -106,7 +154,66 @@ export function TaskDashboardView({ routeParams }) {
     }
   }
 
-  const filteredTasks = projectFilter ? tasks.filter((t) => t.project_id === projectFilter) : tasks;
+  async function handleQuickInterrupt(action) {
+    if (!taskDetail) return;
+    setGuardError(null);
+    setTransitionMsg(null);
+    try {
+      const res = await apiClient.interruptTask(taskDetail.task_id, {
+        action,
+        run_id: taskDetail.active_run_id || null,
+        reason: `Task Dashboard operator ${action}`,
+      });
+      setTransitionMsg(`Đã gửi lệnh ${action}: ${res.status} — ${res.message}`);
+      await refreshAll();
+      await loadTaskDetails();
+    } catch (err) {
+      setGuardError(err.message);
+    }
+  }
+
+  const latestFailedRun = useMemo(
+    () => runs.find((r) => Boolean(r.error_code || r.error_message)) || null,
+    [runs]
+  );
+
+  const pendingTaskInbox = useMemo(
+    () => (taskDetail ? actionInbox.filter((i) => i.task_id === taskDetail.task_id) : []),
+    [actionInbox, taskDetail]
+  );
+
+  const filteredTimeline = useMemo(() => {
+    const q = journalQuery.trim().toLowerCase();
+    return timeline.filter((ev) => {
+      const evt = String(ev.event_type || '').toLowerCase();
+      const sev = classifyTimelineSeverity(ev);
+      if (journalCategory === 'WARN_ERROR' && !['WARNING', 'ERROR', 'CRITICAL'].includes(sev)) {
+        return false;
+      }
+      if (journalCategory === 'TASK' && !evt.startsWith('task.') && !evt.startsWith('run.')) {
+        return false;
+      }
+      if (journalCategory === 'GOVERNANCE' && !evt.includes('approval') && !evt.includes('permission') && !evt.includes('policy')) {
+        return false;
+      }
+      if (journalCategory === 'QA_VAULT' && !evt.includes('qa') && !evt.includes('artifact') && !evt.includes('evidence')) {
+        return false;
+      }
+      if (q) {
+        return (
+          evt.includes(q) ||
+          String(ev.summary || '').toLowerCase().includes(q) ||
+          String(ev.actor_id || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [timeline, journalCategory, journalQuery]);
+
+  const completedSteps = checklist?.completed_count ?? taskDetail?.checklist_completed_count ?? 0;
+  const totalSteps = checklist?.total_count ?? taskDetail?.checklist_total_count ?? 0;
+  const progressRatio = totalSteps > 0 ? Math.min(1, Math.max(0, completedSteps / totalSteps)) : 0;
+  const isTerminal = taskDetail ? isTerminalTaskStatus(taskDetail.status) : true;
 
   return (
     <div className="tasks-view">
@@ -114,10 +221,22 @@ export function TaskDashboardView({ routeParams }) {
         <div>
           <h1>Task Dashboard</h1>
           <p className="muted-text">
-            Checklist bước thật, Kanban đồng bộ State Machine, Timing từ timestamp gốc, Event Journal và Scheduler.
+            Checklist bước thật, chẩn đoán lỗi tức thời, Kanban đồng bộ State Machine, Timing, Event Journal và Scheduler.
           </p>
         </div>
         <div className="header-controls">
+          <div className="filter-chips" role="group" aria-label="Lọc nhanh theo trạng thái tác vụ">
+            {STATUS_FILTER_OPTIONS.map((opt) => (
+              <button
+                key={opt.id || 'all'}
+                type="button"
+                className={statusFilter === opt.id ? 'filter-chip active' : 'filter-chip'}
+                onClick={() => setStatusFilter(opt.id)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
           <select aria-label="Lọc theo Project" value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)}>
             <option value="">Tất cả Project</option>
             {projects.map((p) => (
@@ -143,6 +262,91 @@ export function TaskDashboardView({ routeParams }) {
 
       {guardError ? <ErrorState message={guardError} /> : null}
       {transitionMsg ? <div className="state-box state-info">{transitionMsg}</div> : null}
+
+      {/* Visibility of System Status + Root-Cause Diagnostics Strip */}
+      {taskDetail ? (
+        <section className="panel diag-banner" data-component-id="mc.task_diagnostics" aria-label="Chẩn đoán nhanh tác vụ">
+          <div className="diag-header">
+            <div>
+              <div className="row-title">
+                <StatusBadge status={taskDetail.status} />
+                <strong>{taskDetail.title}</strong>
+                <code className="mono">{taskDetail.task_id}</code>
+              </div>
+              <div className="muted-text" style={{ marginTop: '0.2rem' }}>
+                {getStatusExplanation(taskDetail.status)}
+              </div>
+            </div>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => navigateTo(`#/chat?task=${encodeURIComponent(taskDetail.task_id)}`)}
+              >
+                Mở trong Chat Master
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={isTerminal || taskDetail.status !== 'RUNNING'}
+                onClick={() => handleQuickInterrupt('PAUSE')}
+                title={taskDetail.status === 'RUNNING' ? 'Tạm dừng tác vụ đang chạy' : 'Chỉ tạm dừng được khi Task đang RUNNING'}
+              >
+                Tạm dừng
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={isTerminal || !['PAUSED', 'WAITING_INPUT', 'BLOCKED'].includes(taskDetail.status)}
+                onClick={() => handleQuickInterrupt('RESUME')}
+                title="Tiếp tục thực thi tác vụ đang tạm dừng hoặc bị chặn"
+              >
+                Tiếp tục
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={isTerminal}
+                onClick={() => handleQuickInterrupt('CANCEL')}
+                title={isTerminal ? 'Không thể hủy tác vụ đã kết thúc' : 'Dừng hủy tác vụ đang mở'}
+              >
+                Hủy nhiệm vụ
+              </button>
+            </div>
+          </div>
+
+          {latestFailedRun ? (
+            <div className="diag-error-callout" role="alert">
+              <div>
+                <strong>Nguyên nhân dừng từ Run mới nhất ({latestFailedRun.run_id}):</strong>{' '}
+                <span className="mono">[{latestFailedRun.error_code || 'RUN_ERROR'}]</span>{' '}
+                {latestFailedRun.error_message}
+                {latestFailedRun.error_retryable !== null && latestFailedRun.error_retryable !== undefined
+                  ? ` (Có thể thử lại: ${latestFailedRun.error_retryable ? 'Có' : 'Không'})`
+                  : ''}
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setActiveTab('qa')}>
+                Mở QA &amp; Run Logs
+              </button>
+            </div>
+          ) : null}
+
+          {pendingTaskInbox.length > 0 ? (
+            <div className="diag-warn-callout">
+              <span>
+                Tác vụ này có <strong>{pendingTaskInbox.length}</strong> yêu cầu cần người vận hành xử lý tại Action Inbox.
+              </span>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => navigateTo('#/approvals?tab=inbox')}
+              >
+                Xử lý ngay
+              </button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       <div className="tabs" role="tablist">
         {[
@@ -175,16 +379,28 @@ export function TaskDashboardView({ routeParams }) {
           ) : (
             <>
               <div className="panel-header">
-                <div>
+                <div style={{ flex: 1, minWidth: '240px' }}>
                   <h2>
                     {taskDetail.title} <StatusBadge status={taskDetail.status} />
                   </h2>
-                  <div className="muted-text">
+                  <div className="muted-text tabular-nums">
                     {taskDetail.task_id} · Tiến độ thực tế:{' '}
                     <strong>
-                      {checklist?.completed_count ?? taskDetail.checklist_completed_count} /{' '}
-                      {checklist?.total_count ?? taskDetail.checklist_total_count} bước
+                      {completedSteps} / {totalSteps} bước
                     </strong>
+                  </div>
+                  <div
+                    className="step-progress-track"
+                    role="progressbar"
+                    aria-label="Tiến độ bước hoàn thành"
+                    aria-valuemin={0}
+                    aria-valuemax={Math.max(1, totalSteps)}
+                    aria-valuenow={completedSteps}
+                  >
+                    <div
+                      className="step-progress-fill"
+                      style={{ transform: `scaleX(${progressRatio})` }}
+                    />
                   </div>
                 </div>
                 <button
@@ -198,30 +414,32 @@ export function TaskDashboardView({ routeParams }) {
               {!checklist?.items?.length ? (
                 <EmptyState title="Task chưa có checklist bước nào" />
               ) : (
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>#</th>
-                      <th>Bước công việc</th>
-                      <th>Agent phụ trách</th>
-                      <th>Trạng thái</th>
-                      <th>Bằng chứng</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {checklist.items.map((item) => (
-                      <tr key={item.checklist_item_id}>
-                        <td>{item.order_index}</td>
-                        <td>{item.title}</td>
-                        <td>{item.assigned_agent_id || '—'}</td>
-                        <td>
-                          <StatusBadge status={item.status} />
-                        </td>
-                        <td className="mono">{item.evidence_reference || 'Chưa có'}</td>
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Bước công việc</th>
+                        <th>Agent phụ trách</th>
+                        <th>Trạng thái</th>
+                        <th>Bằng chứng</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {checklist.items.map((item) => (
+                        <tr key={item.checklist_item_id}>
+                          <td className="tabular-nums">{item.order_index}</td>
+                          <td>{item.title}</td>
+                          <td>{item.assigned_agent_id || '—'}</td>
+                          <td>
+                            <StatusBadge status={item.status} />
+                          </td>
+                          <td className="mono">{item.evidence_reference || 'Chưa có'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </>
           )}
@@ -229,75 +447,80 @@ export function TaskDashboardView({ routeParams }) {
       ) : null}
 
       {activeTab === 'kanban' ? (
-        <section className="kanban-board" data-component-id="mc.kanban" aria-label="Bảng Kanban">
-          {KANBAN_COLUMNS.map((col) => {
-            const colTasks = filteredTasks.filter((t) => col.statuses.includes(t.status));
-            return (
-              <div
-                key={col.id}
-                className="kanban-col"
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={() => {
-                  if (draggingTaskId) {
-                    handleKanbanTransition(draggingTaskId, col.defaultTarget);
-                    setDraggingTaskId(null);
-                  }
-                }}
-              >
-                <div className="kanban-col-header">
-                  <strong>{col.title}</strong>
-                  <span className="count-pill">{colTasks.length}</span>
+        <div className="stack-gap">
+          <div className="muted-text">
+            Gợi ý điều khiển: Kéo thả hoặc chọn trạng thái đích. Mọi chuyển đổi không hợp lệ sẽ bị backend State Machine Guard từ chối an toàn.
+          </div>
+          <section className="kanban-board" data-component-id="mc.kanban" aria-label="Bảng Kanban">
+            {KANBAN_COLUMNS.map((col) => {
+              const colTasks = filteredTasks.filter((t) => col.statuses.includes(t.status));
+              return (
+                <div
+                  key={col.id}
+                  className="kanban-col"
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (draggingTaskId) {
+                      handleKanbanTransition(draggingTaskId, col.defaultTarget);
+                      setDraggingTaskId(null);
+                    }
+                  }}
+                >
+                  <div className="kanban-col-header">
+                    <strong>{col.title}</strong>
+                    <span className="count-pill tabular-nums">{colTasks.length}</span>
+                  </div>
+                  {colTasks.length === 0 ? (
+                    <div className="muted-text kanban-empty">Trống</div>
+                  ) : (
+                    colTasks.map((t) => (
+                      <div
+                        key={t.task_id}
+                        className="kanban-card"
+                        draggable
+                        onDragStart={() => setDraggingTaskId(t.task_id)}
+                      >
+                        <div className="row-title">
+                          <StatusBadge status={t.status} />
+                          <button
+                            type="button"
+                            className="btn-link"
+                            onClick={() => {
+                              setSelectedTaskId(t.task_id);
+                              setActiveTab('checklist');
+                            }}
+                          >
+                            {t.title}
+                          </button>
+                        </div>
+                        <div className="muted-text mono">{t.task_id}</div>
+                        <div className="kanban-move-row">
+                          <select
+                            aria-label={`Chuyển trạng thái ${t.task_id}`}
+                            defaultValue=""
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                handleKanbanTransition(t.task_id, e.target.value);
+                                e.target.value = '';
+                              }
+                            }}
+                          >
+                            <option value="">Chuyển trạng thái...</option>
+                            <option value="QUEUED">QUEUED</option>
+                            <option value="RUNNING">RUNNING</option>
+                            <option value="BLOCKED">BLOCKED</option>
+                            <option value="COMPLETED">COMPLETED</option>
+                            <option value="CANCELLED">CANCELLED</option>
+                          </select>
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
-                {colTasks.length === 0 ? (
-                  <div className="muted-text kanban-empty">Trống</div>
-                ) : (
-                  colTasks.map((t) => (
-                    <div
-                      key={t.task_id}
-                      className="kanban-card"
-                      draggable
-                      onDragStart={() => setDraggingTaskId(t.task_id)}
-                    >
-                      <div className="row-title">
-                        <StatusBadge status={t.status} />
-                        <button
-                          type="button"
-                          className="btn-link"
-                          onClick={() => {
-                            setSelectedTaskId(t.task_id);
-                            setActiveTab('checklist');
-                          }}
-                        >
-                          {t.title}
-                        </button>
-                      </div>
-                      <div className="muted-text">{t.task_id}</div>
-                      <div className="kanban-move-row">
-                        <select
-                          aria-label={`Chuyển trạng thái ${t.task_id}`}
-                          defaultValue=""
-                          onChange={(e) => {
-                            if (e.target.value) {
-                              handleKanbanTransition(t.task_id, e.target.value);
-                              e.target.value = '';
-                            }
-                          }}
-                        >
-                          <option value="">Chuyển trạng thái...</option>
-                          <option value="QUEUED">QUEUED</option>
-                          <option value="RUNNING">RUNNING</option>
-                          <option value="BLOCKED">BLOCKED</option>
-                          <option value="COMPLETED">COMPLETED</option>
-                          <option value="CANCELLED">CANCELLED</option>
-                        </select>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            );
-          })}
-        </section>
+              );
+            })}
+          </section>
+        </div>
       ) : null}
 
       {activeTab === 'timing' ? (
@@ -315,27 +538,27 @@ export function TaskDashboardView({ routeParams }) {
               </div>
               <div>
                 <dt>Thời điểm tạo</dt>
-                <dd>{formatDateTime(timing.created_at)}</dd>
+                <dd className="tabular-nums">{formatDateTime(timing.created_at)}</dd>
               </div>
               <div>
                 <dt>Bắt đầu thực thi</dt>
-                <dd>{timing.started_at ? formatDateTime(timing.started_at) : 'Chưa bắt đầu'}</dd>
+                <dd className="tabular-nums">{timing.started_at ? formatDateTime(timing.started_at) : 'Chưa bắt đầu'}</dd>
               </div>
               <div>
                 <dt>Kết thúc</dt>
-                <dd>{timing.finished_at ? formatDateTime(timing.finished_at) : 'Đang mở'}</dd>
+                <dd className="tabular-nums">{timing.finished_at ? formatDateTime(timing.finished_at) : 'Đang mở'}</dd>
               </div>
               <div>
                 <dt>Tổng thời gian thực thi (từ timestamp gốc)</dt>
-                <dd>{formatDurationMs(timing.elapsed_ms)}</dd>
+                <dd className="tabular-nums">{formatDurationMs(timing.elapsed_ms)}</dd>
               </div>
               <div>
                 <dt>Thời gian chờ phê duyệt</dt>
-                <dd>{formatDurationMs(timing.waiting_approval_ms)}</dd>
+                <dd className="tabular-nums">{formatDurationMs(timing.waiting_approval_ms)}</dd>
               </div>
               <div>
                 <dt>Thời gian bị chặn</dt>
-                <dd>{formatDurationMs(timing.blocked_ms)}</dd>
+                <dd className="tabular-nums">{formatDurationMs(timing.blocked_ms)}</dd>
               </div>
             </dl>
           )}
@@ -344,21 +567,60 @@ export function TaskDashboardView({ routeParams }) {
 
       {activeTab === 'journal' ? (
         <section className="panel" data-component-id="mc.activity_journal">
-          <h2>Activity Journal gốc ({timeline.length} sự kiện)</h2>
-          {timeline.length === 0 ? (
-            <EmptyState title="Chưa có sự kiện nào" />
+          <div className="panel-header">
+            <h2>
+              Activity Journal gốc ({filteredTimeline.length} / {timeline.length} sự kiện)
+            </h2>
+            <div className="filter-bar">
+              <div className="filter-chips" role="group" aria-label="Lọc loại sự kiện nhật ký">
+                {JOURNAL_FILTER_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={journalCategory === opt.id ? 'filter-chip active' : 'filter-chip'}
+                    onClick={() => setJournalCategory(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="search"
+                aria-label="Lọc sự kiện theo từ khóa"
+                placeholder="Lọc event, actor hoặc mô tả..."
+                value={journalQuery}
+                onChange={(e) => setJournalQuery(e.target.value)}
+              />
+            </div>
+          </div>
+
+          {filteredTimeline.length === 0 ? (
+            <EmptyState
+              title={timeline.length === 0 ? 'Chưa có sự kiện nào' : 'Không có sự kiện khớp bộ lọc'}
+              description={timeline.length > 0 ? 'Thử chọn Tất cả hoặc xóa từ khóa tìm kiếm.' : ''}
+            />
           ) : (
             <ul className="timeline-list">
-              {timeline.map((ev) => (
-                <li key={ev.event_id} className="timeline-item">
-                  <span className="seq-tag">#{ev.sequence_number}</span>
-                  <span className="mono">{ev.event_type}</span>
-                  <span>{ev.summary}</span>
-                  <span className="muted-text">
-                    {ev.actor_id || ev.source} · {formatDateTime(ev.timestamp)}
-                  </span>
-                </li>
-              ))}
+              {filteredTimeline.map((ev) => {
+                const sev = classifyTimelineSeverity(ev);
+                const sevClass =
+                  sev === 'ERROR' || sev === 'CRITICAL'
+                    ? 'timeline-severity-danger'
+                    : sev === 'WARNING'
+                    ? 'timeline-severity-warn'
+                    : '';
+                return (
+                  <li key={ev.event_id} className={`timeline-item ${sevClass}`}>
+                    <span className="seq-tag tabular-nums">#{ev.sequence_number}</span>
+                    {sev !== 'INFO' ? <StatusBadge status={sev} /> : null}
+                    <span className="mono">{ev.event_type}</span>
+                    <span className="timeline-summary">{ev.summary}</span>
+                    <span className="muted-text tabular-nums">
+                      {ev.actor_id || ev.source} · {formatDateTime(ev.timestamp)}
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
@@ -379,19 +641,30 @@ export function TaskDashboardView({ routeParams }) {
                   {scheduler.active_leases.map((l) => (
                     <li key={l.lease_id} className="list-row">
                       <span>
-                        <code>{l.lease_id}</code> · worker {l.worker_id} · fencing #{l.fencing_token}
+                        <code>{l.lease_id}</code> · worker <strong>{l.worker_id}</strong> · fencing{' '}
+                        <span className="mono tabular-nums">#{l.fencing_token}</span>
                       </span>
                       <StatusBadge status={l.state} />
                     </li>
                   ))}
                 </ul>
               </div>
-              <div>
-                <h3>Schedules ({scheduler.schedules.length}) · Queue ({scheduler.queue_entries.length})</h3>
-                <pre className="code-pre">
+              <div className="home-two-col">
+                <div className="list-row">
+                  <span>Hàng đợi hiện tại (Queue Entries)</span>
+                  <strong className="tabular-nums">{scheduler.queue_entries.length}</strong>
+                </div>
+                <div className="list-row">
+                  <span>Lịch định kỳ (Schedules)</span>
+                  <strong className="tabular-nums">{scheduler.schedules.length}</strong>
+                </div>
+              </div>
+              <details className="disclosure-box">
+                <summary>Xem dữ liệu JSON kỹ thuật (Schedules &amp; Queue)</summary>
+                <pre className="code-pre" style={{ marginTop: '0.5rem' }}>
                   {JSON.stringify({ schedules: scheduler.schedules, queue_entries: scheduler.queue_entries }, null, 2)}
                 </pre>
-              </div>
+              </details>
             </div>
           )}
         </section>
@@ -413,8 +686,8 @@ export function TaskDashboardView({ routeParams }) {
                     <li key={ev.evidence_id} className="list-row">
                       <div>
                         <strong>{ev.evidence_kind}</strong> · {ev.summary}
-                        <div className="muted-text">
-                          {ev.evidence_id} · bởi {ev.created_by} · {formatDateTime(ev.created_at)}
+                        <div className="muted-text tabular-nums">
+                          <span className="mono">{ev.evidence_id}</span> · bởi {ev.created_by} · {formatDateTime(ev.created_at)}
                         </div>
                       </div>
                       <StatusBadge status={ev.verification_status || 'RECORDED'} />
@@ -437,12 +710,12 @@ export function TaskDashboardView({ routeParams }) {
                       <StatusBadge status={r.status} /> <code>{r.run_id}</code>
                     </div>
                     {r.error_message ? (
-                      <div className="error-text">
+                      <div className="error-text" style={{ marginTop: '0.3rem', padding: '0.35rem 0.5rem', borderRadius: '4px' }}>
                         [{r.error_code}] {r.error_message} (retryable: {String(r.error_retryable)})
                       </div>
                     ) : null}
                   </div>
-                  <span className="muted-text">{formatDateTime(r.started_at)}</span>
+                  <span className="muted-text tabular-nums">{formatDateTime(r.started_at)}</span>
                 </li>
               ))}
             </ul>

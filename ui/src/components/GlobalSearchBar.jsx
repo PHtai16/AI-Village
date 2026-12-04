@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../lib/apiClient.js';
 import { navigateTo } from '../lib/routes.js';
 import { StatusBadge } from './StateBanner.jsx';
@@ -9,6 +9,29 @@ export function GlobalSearchBar() {
   const [results, setResults] = useState(null);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState(null);
+  const wrapperRef = useRef(null);
+
+  useEffect(() => {
+    if (!results && !error) return undefined;
+    function onKey(e) {
+      if (e.key === 'Escape') {
+        setResults(null);
+        setError(null);
+      }
+    }
+    function onOutside(e) {
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target)) {
+        setResults(null);
+        setError(null);
+      }
+    }
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onOutside);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onOutside);
+    };
+  }, [results, error]);
 
   async function handleSearch(e) {
     e.preventDefault();
@@ -25,7 +48,7 @@ export function GlobalSearchBar() {
   }
 
   return (
-    <div className="global-search" data-component-id="mc.global_search">
+    <div ref={wrapperRef} className="global-search" data-component-id="mc.global_search">
       <form className="search-form" onSubmit={handleSearch}>
         <input
           type="search"
@@ -47,7 +70,11 @@ export function GlobalSearchBar() {
           {searching ? 'Đang tìm...' : 'Tìm'}
         </button>
       </form>
-      {error ? <div className="search-dropdown error-text">{error}</div> : null}
+      {error ? (
+        <div className="search-dropdown error-text" role="alert">
+          {error}
+        </div>
+      ) : null}
       {results ? (
         <div className="search-dropdown" role="region" aria-label="Kết quả tìm kiếm">
           <div className="search-dropdown-header">

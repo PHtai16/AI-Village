@@ -328,6 +328,7 @@ export class VillageSceneEngine {
     this.onWebGLUnavailable = onWebGLUnavailable;
 
     this.disposed = false;
+    this.paused = false;
     this.rafId = null;
     this.lastRenderTime = 0;
     this.clock = new THREE.Clock();
@@ -484,6 +485,21 @@ export class VillageSceneEngine {
   setGpuMode(mode) {
     this.gpuMode = mode;
     this._applyGpuSettings();
+  }
+
+  setPaused(paused) {
+    const next = Boolean(paused);
+    if (this.paused === next) return;
+    this.paused = next;
+    if (next) {
+      if (this.rafId !== null) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+    } else if (!this.disposed && this.renderer && this.rafId === null) {
+      this.clock.getDelta();
+      this._animate();
+    }
   }
 
   _applyGpuSettings() {
@@ -767,10 +783,11 @@ export class VillageSceneEngine {
   }
 
   _animate = (now = 0) => {
-    if (this.disposed) return;
+    if (this.disposed || this.paused) return;
     this.rafId = requestAnimationFrame(this._animate);
     if (typeof document !== 'undefined' && document.hidden) return;
-    if (this.gpuMode === 'eco' && now - this.lastRenderTime < 33) return;
+    const minInterval = this.gpuMode === 'eco' ? 66 : 32;
+    if (now - this.lastRenderTime < minInterval) return;
     this.lastRenderTime = now;
 
     const delta = Math.min(0.1, this.clock.getDelta());

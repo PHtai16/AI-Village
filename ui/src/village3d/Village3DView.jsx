@@ -159,6 +159,23 @@ export function Village3DView({ routeParams }) {
     }
   }, [gpuMode, fallback2D]);
 
+  useEffect(() => {
+    if (engineRef.current && !fallback2D) {
+      engineRef.current.setPaused(Boolean(drawerObject));
+    }
+  }, [drawerObject, fallback2D]);
+
+  useEffect(() => {
+    if (!drawerObject) return undefined;
+    function onKeyDown(e) {
+      if (e.key === 'Escape') {
+        setDrawerObject(null);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [drawerObject]);
+
   const agentsList = Object.values(worldState.agentStates);
 
   return (

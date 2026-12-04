@@ -1,5 +1,6 @@
 import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
+import { classifyTimelineSeverity, getStatusExplanation } from '../lib/statusLabels.js';
 import {
   EmptyState,
   ErrorState,
@@ -11,7 +12,7 @@ import {
 } from '../components/StateBanner.jsx';
 
 export function MissionControlHome() {
-  const { overview, tasks, loading, error, refreshAll } = useMissionControl();
+  const { overview, tasks, actionInbox, loading, error, refreshAll } = useMissionControl();
 
   if (loading && !overview) {
     return <LoadingState label="Đang tải tổng quan Mission Control..." />;
@@ -24,6 +25,9 @@ export function MissionControlHome() {
   }
 
   const resSnap = overview.resource_snapshot;
+  const incidentCount = (overview.blocked_tasks ?? 0) + (overview.failed_tasks ?? 0);
+  const pendingCount = overview.action_inbox_count ?? actionInbox.length;
+  const activeCount = overview.active_tasks ?? 0;
 
   return (
     <div className="mc-home" data-component-id="mc.operations_monitor">
@@ -44,31 +48,88 @@ export function MissionControlHome() {
         </div>
       </div>
 
+      {/* Vercel/Linear Attention Banner: Visibility of System Status + Immediate Triage */}
+      {incidentCount > 0 || pendingCount > 0 || activeCount > 0 ? (
+        <section
+          className={
+            incidentCount > 0
+              ? 'attention-banner tone-danger'
+              : pendingCount > 0
+              ? 'attention-banner tone-warn'
+              : 'attention-banner tone-info'
+          }
+          data-component-id="mc.attention_banner"
+          aria-label="Tóm tắt tình trạng cần chú ý"
+        >
+          <div className="attention-copy">
+            <strong>
+              {incidentCount > 0
+                ? `Phát hiện ${incidentCount} tác vụ đang bị chặn hoặc thất bại`
+                : pendingCount > 0
+                ? `Có ${pendingCount} đầu việc đang chờ người vận hành quyết định`
+                : `Hệ thống đang thực thi ${activeCount} tác vụ`}
+            </strong>
+            <span className="muted-text">
+              Đang chạy: {activeCount} · Chờ duyệt/Inbox: {pendingCount} · Sự cố: {incidentCount}
+            </span>
+          </div>
+          <div className="row-actions">
+            {incidentCount > 0 ? (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={() => navigateTo('#/tasks?status=ISSUE')}
+              >
+                Truy vết sự cố ngay
+              </button>
+            ) : null}
+            {pendingCount > 0 ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => navigateTo('#/approvals?tab=inbox')}
+              >
+                Xử lý Action Inbox ({pendingCount})
+              </button>
+            ) : null}
+            {activeCount > 0 ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => navigateTo('#/tasks?status=RUNNING')}
+              >
+                Theo dõi đang chạy
+              </button>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
       {/* Khu vực A: Overview KPIs */}
       <section className="kpi-grid" aria-label="Tổng quan vận hành">
-        <button type="button" className="kpi-card" onClick={() => navigateTo('#/tasks')}>
+        <button type="button" className="kpi-card" onClick={() => navigateTo('#/tasks?status=RUNNING')}>
           <span className="kpi-label">Đang chạy / Được giao</span>
-          <strong className="kpi-value">{overview.active_tasks}</strong>
+          <strong className="kpi-value tabular-nums">{overview.active_tasks}</strong>
         </button>
         <button type="button" className="kpi-card" onClick={() => navigateTo('#/tasks')}>
           <span className="kpi-label">Đang chờ (Queued)</span>
-          <strong className="kpi-value">{overview.queued_tasks}</strong>
+          <strong className="kpi-value tabular-nums">{overview.queued_tasks}</strong>
         </button>
         <button type="button" className="kpi-card warn" onClick={() => navigateTo('#/approvals?tab=inbox')}>
           <span className="kpi-label">Cần xử lý (Inbox / Duyệt)</span>
-          <strong className="kpi-value">{overview.action_inbox_count}</strong>
+          <strong className="kpi-value tabular-nums">{overview.action_inbox_count}</strong>
         </button>
-        <button type="button" className="kpi-card danger" onClick={() => navigateTo('#/tasks')}>
+        <button type="button" className="kpi-card danger" onClick={() => navigateTo('#/tasks?status=ISSUE')}>
           <span className="kpi-label">Bị chặn / Thất bại</span>
-          <strong className="kpi-value">{overview.blocked_tasks + overview.failed_tasks}</strong>
+          <strong className="kpi-value tabular-nums">{incidentCount}</strong>
         </button>
-        <button type="button" className="kpi-card success" onClick={() => navigateTo('#/tasks')}>
+        <button type="button" className="kpi-card success" onClick={() => navigateTo('#/tasks?status=COMPLETED')}>
           <span className="kpi-label">Hoàn thành</span>
-          <strong className="kpi-value">{overview.completed_tasks}</strong>
+          <strong className="kpi-value tabular-nums">{overview.completed_tasks}</strong>
         </button>
         <button type="button" className="kpi-card" onClick={() => navigateTo('#/agents')}>
           <span className="kpi-label">Agent đang chạy / Đăng ký</span>
-          <strong className="kpi-value">
+          <strong className="kpi-value tabular-nums">
             {overview.active_agents_count} / {overview.registered_agents_count}
           </strong>
         </button>
@@ -121,19 +182,19 @@ export function MissionControlHome() {
             </div>
             <div>
               <dt>Total Tokens</dt>
-              <dd>{formatMetricOrUnavailable(resSnap.total_tokens)}</dd>
+              <dd className="tabular-nums">{formatMetricOrUnavailable(resSnap.total_tokens)}</dd>
             </div>
             <div>
               <dt>Actual Cost (USD)</dt>
-              <dd>{formatCostUsdOrUnavailable(resSnap.actual_cost_usd)}</dd>
+              <dd className="tabular-nums">{formatCostUsdOrUnavailable(resSnap.actual_cost_usd)}</dd>
             </div>
             <div>
               <dt>Estimated Cost (USD)</dt>
-              <dd>{formatCostUsdOrUnavailable(resSnap.estimated_cost_usd)}</dd>
+              <dd className="tabular-nums">{formatCostUsdOrUnavailable(resSnap.estimated_cost_usd)}</dd>
             </div>
             <div>
               <dt>Bản ghi sổ cái / Cảnh báo</dt>
-              <dd>
+              <dd className="tabular-nums">
                 {resSnap.ledger_entry_count} bản ghi · {resSnap.alerts.length} cảnh báo mở
               </dd>
             </div>
@@ -151,7 +212,15 @@ export function MissionControlHome() {
             </button>
           </div>
           {tasks.length === 0 ? (
-            <EmptyState title="Chưa có nhiệm vụ nào" description="Hãy giao nhiệm vụ đầu tiên qua Chat với Master." />
+            <EmptyState
+              title="Chưa có nhiệm vụ nào"
+              description="Hãy giao nhiệm vụ đầu tiên qua Chat với Master."
+              action={
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => navigateTo('#/chat')}>
+                  Giao việc ngay
+                </button>
+              }
+            />
           ) : (
             <ul className="compact-list">
               {tasks.slice(0, 8).map((t) => (
@@ -160,8 +229,8 @@ export function MissionControlHome() {
                     <div className="row-title">
                       <StatusBadge status={t.status} /> <strong>{t.title}</strong>
                     </div>
-                    <div className="muted-text">
-                      {t.task_id} · Ưu tiên {t.priority}
+                    <div className="muted-text" title={getStatusExplanation(t.status)}>
+                      <span className="mono">{t.task_id}</span> · Ưu tiên {t.priority} · {getStatusExplanation(t.status)}
                     </div>
                   </div>
                   <button
@@ -199,7 +268,7 @@ export function MissionControlHome() {
                       </strong>
                     </div>
                     <div className="muted-text">
-                      {art.relative_path} · Task {art.task_id}
+                      {art.relative_path} · Task <span className="mono">{art.task_id}</span>
                     </div>
                   </div>
                   <div className="row-actions">
@@ -236,14 +305,23 @@ export function MissionControlHome() {
           <EmptyState title="Chưa có sự kiện nào trong nhật ký" />
         ) : (
           <ul className="timeline-list">
-            {overview.recent_timeline.slice().reverse().map((ev) => (
-              <li key={ev.event_id} className="timeline-item">
-                <span className="seq-tag">#{ev.sequence_number}</span>
-                <span className="mono">{ev.event_type}</span>
-                <span className="timeline-summary">{ev.summary}</span>
-                <span className="muted-text">{formatDateTime(ev.timestamp)}</span>
-              </li>
-            ))}
+            {overview.recent_timeline.slice().reverse().map((ev) => {
+              const sev = classifyTimelineSeverity(ev);
+              const sevClass =
+                sev === 'ERROR' || sev === 'CRITICAL'
+                  ? 'timeline-severity-danger'
+                  : sev === 'WARNING'
+                  ? 'timeline-severity-warn'
+                  : '';
+              return (
+                <li key={ev.event_id} className={`timeline-item ${sevClass}`}>
+                  <span className="seq-tag tabular-nums">#{ev.sequence_number}</span>
+                  <span className="mono">{ev.event_type}</span>
+                  <span className="timeline-summary">{ev.summary}</span>
+                  <span className="muted-text tabular-nums">{formatDateTime(ev.timestamp)}</span>
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

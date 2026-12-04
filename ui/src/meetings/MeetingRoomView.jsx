@@ -122,24 +122,32 @@ export function MeetingRoomView({ routeParams }) {
 
                 <h3>Diễn biến &amp; Phản biện ({detail.turns.length})</h3>
                 <ul className="compact-list">
-                  {detail.turns.map((t) => (
-                    <li key={t.turn_id} className="turn-card">
-                      <div className="row-title">
-                        <strong>{t.speaker_agent_id}</strong>
-                        <StatusBadge status={t.kind} />
-                        <span className="muted-text">Vòng {t.round_number}</span>
-                      </div>
-                      <p>{t.content}</p>
-                      {t.evidence_refs.length ? (
-                        <div className="muted-text">Bằng chứng: {t.evidence_refs.join(', ')}</div>
-                      ) : null}
-                    </li>
-                  ))}
+                  {detail.turns.map((t) => {
+                    const turnToneClass =
+                      t.kind === 'OBJECTION'
+                        ? 'turn-card turn-objection'
+                        : t.kind === 'PROPOSAL'
+                        ? 'turn-card turn-proposal'
+                        : 'turn-card';
+                    return (
+                      <li key={t.turn_id} className={turnToneClass}>
+                        <div className="row-title">
+                          <strong>{t.speaker_agent_id}</strong>
+                          <StatusBadge status={t.kind} />
+                          <span className="muted-text tabular-nums">Vòng {t.round_number}</span>
+                        </div>
+                        <p>{t.content}</p>
+                        {t.evidence_refs.length ? (
+                          <div className="muted-text mono">Bằng chứng: {t.evidence_refs.join(', ')}</div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
                 </ul>
 
                 <h3>Quyết định Master &amp; Action Items ({detail.decisions.length})</h3>
                 {detail.decisions.map((d) => (
-                  <div key={d.decision_id} className="decision-card">
+                  <div key={d.decision_id} className="decision-card decision-highlight">
                     <strong>{d.summary}</strong>
                     <p>{d.rationale}</p>
                     {d.action_items.length ? (

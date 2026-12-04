@@ -1,44 +1,108 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
-import { NAV_ROUTES, navigateTo } from '../lib/routes.js';
+import { NAV_GROUPS, NAV_ROUTES, navigateTo } from '../lib/routes.js';
+import { CommandPalette } from './CommandPalette.jsx';
 import { GlobalSearchBar } from './GlobalSearchBar.jsx';
+import { LiveOpsStrip } from './LiveOpsStrip.jsx';
 import { NotificationBell } from './NotificationBell.jsx';
 import { StatusBadge } from './StateBanner.jsx';
 
 export function AppShell({ activeRoute, children }) {
   const { connectionState, lastSequence, actionInbox, overview } = useMissionControl();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const incidentCount = (overview?.blocked_tasks ?? 0) + (overview?.failed_tasks ?? 0);
+
+  useEffect(() => {
+    function onGlobalKeyDown(e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      } else if (e.key === 'Escape' && menuOpen) {
+        setMenuOpen(false);
+      }
+    }
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [menuOpen]);
 
   return (
     <div className="mc-layout">
-      <aside className={menuOpen ? 'mc-sidebar open' : 'mc-sidebar'} aria-label="Điều hướng chính">
+      <a href="#main-content" className="skip-link">
+        Bỏ qua đến nội dung chính
+      </a>
+
+      {menuOpen ? (
+        <div
+          className="mobile-drawer-backdrop"
+          aria-hidden="true"
+          onClick={() => setMenuOpen(false)}
+        />
+      ) : null}
+
+      <aside
+        className={menuOpen ? 'mc-sidebar open' : 'mc-sidebar'}
+        aria-label="Điều hướng chính"
+      >
         <div className="mc-brand">
-          <div className="brand-title">AI Village</div>
-          <div className="brand-sub">Mission Control 2D</div>
+          <div className="mc-brand-head">
+            <div>
+              <div className="brand-title">AI Village</div>
+              <div className="brand-sub">Trung tâm Điều hành Multi-Agent</div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm mobile-close-btn"
+              aria-label="Đóng menu điều hướng"
+              onClick={() => setMenuOpen(false)}
+            >
+              ×
+            </button>
+          </div>
         </div>
 
         <nav className="mc-nav">
-          {NAV_ROUTES.map((item) => {
-            const isActive = activeRoute === item.id;
-            const badgeCount =
-              item.id === 'approvals'
-                ? actionInbox.length
-                : item.id === 'tasks'
-                ? overview?.active_tasks || 0
-                : 0;
+          {NAV_GROUPS.map((group) => {
+            const groupItems = NAV_ROUTES.filter((r) => r.group === group.id);
+            if (!groupItems.length) return null;
             return (
-              <button
-                key={item.id}
-                type="button"
-                className={isActive ? 'nav-item active' : 'nav-item'}
-                onClick={() => {
-                  setMenuOpen(false);
-                  navigateTo(item.path);
-                }}
-              >
-                <span>{item.label}</span>
-                {badgeCount > 0 ? <span className="count-pill">{badgeCount}</span> : null}
-              </button>
+              <div key={group.id} className="nav-group">
+                <div className="nav-group-label">{group.label}</div>
+                {groupItems.map((item) => {
+                  const isActive = activeRoute === item.id;
+                  const badgeCount =
+                    item.id === 'approvals'
+                      ? actionInbox.length
+                      : item.id === 'tasks'
+                      ? (overview?.active_tasks || 0) + incidentCount
+                      : 0;
+                  const pillTone =
+                    item.id === 'approvals' && actionInbox.length > 0
+                      ? 'pill-warn'
+                      : item.id === 'tasks' && incidentCount > 0
+                      ? 'pill-danger'
+                      : '';
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-current={isActive ? 'page' : undefined}
+                      title={item.description}
+                      className={isActive ? 'nav-item active' : 'nav-item'}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        navigateTo(item.path);
+                      }}
+                    >
+                      <span>{item.label}</span>
+                      {badgeCount > 0 ? (
+                        <span className={`count-pill tabular-nums ${pillTone}`}>{badgeCount}</span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
             );
           })}
         </nav>
@@ -48,22 +112,33 @@ export function AppShell({ activeRoute, children }) {
             <span>Realtime SSE:</span>
             <StatusBadge status={connectionState} />
           </div>
-          <div className="muted-text">Journal seq #{lastSequence}</div>
+          <div className="muted-text-dark mono tabular-nums">Journal seq #{lastSequence}</div>
         </div>
       </aside>
 
       <div className="mc-main-wrap">
         <header className="mc-topbar">
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm mobile-menu-btn"
-            aria-label="Mở menu điều hướng"
-            onClick={() => setMenuOpen((prev) => !prev)}
-          >
-            Menu
-          </button>
-          <GlobalSearchBar />
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm mobile-menu-btn"
+              aria-label="Mở menu điều hướng"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((prev) => !prev)}
+            >
+              Menu
+            </button>
+            <GlobalSearchBar />
+          </div>
           <div className="topbar-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setPaletteOpen(true)}
+              title="Mở bảng lệnh nhanh bằng Ctrl+K"
+            >
+              Lệnh nhanh (Ctrl+K)
+            </button>
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -82,14 +157,20 @@ export function AppShell({ activeRoute, children }) {
           </div>
         </header>
 
+        <LiveOpsStrip activeRoute={activeRoute} />
+
         {connectionState === 'OFFLINE' ? (
           <div className="offline-banner" role="alert">
             Mất kết nối luồng sự kiện realtime SSE. Dữ liệu sẽ tự đồng bộ lại từ snapshot khi kết nối phục hồi.
           </div>
         ) : null}
 
-        <main className="mc-content">{children}</main>
+        <main id="main-content" className="mc-content" tabIndex={-1}>
+          {children}
+        </main>
       </div>
+
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>
   );
 }

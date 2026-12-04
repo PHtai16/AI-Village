@@ -266,11 +266,11 @@ export function VaultView({ routeParams }) {
                   </div>
                   <div>
                     <dt>SHA-256</dt>
-                    <dd className="mono">{selectedArtifact.sha256}</dd>
+                    <dd className="mono break-all">{selectedArtifact.sha256}</dd>
                   </div>
                   <div>
                     <dt>Content-Type / Phiên bản</dt>
-                    <dd>
+                    <dd className="tabular-nums">
                       {selectedArtifact.content_type} · v{selectedArtifact.version}
                     </dd>
                   </div>
@@ -428,7 +428,10 @@ export function VaultView({ routeParams }) {
           ) : (
             <ul className="compact-list">
               {trashItems.map((item) => (
-                <li key={item.artifact_id} className="list-row">
+                <li
+                  key={item.artifact_id}
+                  className={item.shared_with_other_tasks ? 'list-row list-row-protected' : 'list-row'}
+                >
                   <div className="row-title">
                     <input
                       type="checkbox"
@@ -450,6 +453,11 @@ export function VaultView({ routeParams }) {
                       <div className="muted-text">
                         {item.relative_path} · Task tham chiếu: {item.referencing_task_ids.join(', ')}
                       </div>
+                      {item.shared_with_other_tasks ? (
+                        <div className="muted-text">
+                          Nút Xóa vĩnh viễn đã khóa để bảo vệ dữ liệu đang được Task khác sử dụng.
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                   <div className="row-actions">
@@ -465,6 +473,7 @@ export function VaultView({ routeParams }) {
                       className="btn btn-danger btn-sm"
                       disabled={item.shared_with_other_tasks}
                       onClick={() => handlePurge(item.artifact_id)}
+                      title={item.shared_with_other_tasks ? 'Không thể xóa vĩnh viễn artifact dùng chung' : 'Yêu cầu xóa vĩnh viễn qua Approval Gate'}
                     >
                       Xóa vĩnh viễn
                     </button>

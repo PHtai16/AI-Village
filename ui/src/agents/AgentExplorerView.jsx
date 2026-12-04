@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
+import { getStatusExplanation } from '../lib/statusLabels.js';
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from '../components/StateBanner.jsx';
 
 export function AgentExplorerView({ routeParams }) {
   const { departments, agents, loading, error } = useMissionControl();
   const [selectedDept, setSelectedDept] = useState(routeParams?.get('department') || '');
   const [selectedAgentId, setSelectedAgentId] = useState(routeParams?.get('agent') || '');
+  const [runtimeFilter, setRuntimeFilter] = useState('ALL');
+  const [agentQuery, setAgentQuery] = useState('');
 
   useEffect(() => {
     const paramDept = routeParams?.get('department');
@@ -25,10 +28,28 @@ export function AgentExplorerView({ routeParams }) {
     }
   }, [agents, selectedAgentId]);
 
+  const visibleAgents = useMemo(() => {
+    const q = agentQuery.trim().toLowerCase();
+    return agents.filter((ag) => {
+      if (selectedDept && ag.department !== selectedDept) return false;
+      const rt = String(ag.runtime_session_status || 'IDLE_NO_SESSION').toUpperCase();
+      if (runtimeFilter === 'ACTIVE' && (rt === 'IDLE_NO_SESSION' || rt === 'NO_ACTIVE_SESSION')) return false;
+      if (runtimeFilter === 'IDLE' && rt !== 'IDLE_NO_SESSION' && rt !== 'NO_ACTIVE_SESSION') return false;
+      if (q) {
+        return (
+          ag.name.toLowerCase().includes(q) ||
+          ag.agent_id.toLowerCase().includes(q) ||
+          ag.role.toLowerCase().includes(q) ||
+          ag.department.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [agents, selectedDept, runtimeFilter, agentQuery]);
+
   if (loading && departments.length === 0) return <LoadingState label="Đang tải danh mục phòng ban và nhân sự..." />;
   if (error && departments.length === 0) return <ErrorState message={error} />;
 
-  const visibleAgents = selectedDept ? agents.filter((a) => a.department === selectedDept) : agents;
   const selectedAgent = agents.find((a) => a.agent_id === selectedAgentId) || visibleAgents[0] || null;
 
   return (
@@ -64,7 +85,7 @@ export function AgentExplorerView({ routeParams }) {
                 <StatusBadge status={d.status} />
               </div>
               <div className="muted-text">{d.description}</div>
-              <div className="muted-text">Nhân sự: {d.agent_ids.length}</div>
+              <div className="muted-text tabular-nums">Nhân sự: {d.agent_ids.length}</div>
             </button>
           ))}
         </div>
@@ -72,9 +93,36 @@ export function AgentExplorerView({ routeParams }) {
 
       <div className="home-two-col" style={{ marginTop: '1rem' }}>
         <section className="panel" aria-label="Danh sách Agent">
-          <h2>Nhân sự AI ({visibleAgents.length})</h2>
+          <div className="panel-header">
+            <h2>Nhân sự AI ({visibleAgents.length})</h2>
+            <div className="filter-bar">
+              <div className="filter-chips" role="group" aria-label="Lọc trạng thái hoạt động Agent">
+                {[
+                  { id: 'ALL', label: 'Tất cả' },
+                  { id: 'ACTIVE', label: 'Đang hoạt động' },
+                  { id: 'IDLE', label: 'Nhàn rỗi' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={runtimeFilter === opt.id ? 'filter-chip active' : 'filter-chip'}
+                    onClick={() => setRuntimeFilter(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="search"
+                aria-label="Lọc nhân sự AI"
+                placeholder="Tìm tên, ID hoặc vai trò..."
+                value={agentQuery}
+                onChange={(e) => setAgentQuery(e.target.value)}
+              />
+            </div>
+          </div>
           {visibleAgents.length === 0 ? (
-            <EmptyState title="Không có Agent trong phòng ban này" />
+            <EmptyState title="Không có Agent phù hợp bộ lọc" />
           ) : (
             <ul className="compact-list">
               {visibleAgents.map((ag) => (
@@ -85,7 +133,7 @@ export function AgentExplorerView({ routeParams }) {
                     onClick={() => setSelectedAgentId(ag.agent_id)}
                   >
                     <div>
-                      <strong>{ag.name}</strong> <span className="muted-text">({ag.agent_id})</span>
+                      <strong>{ag.name}</strong> <span className="muted-text mono">({ag.agent_id})</span>
                       <div className="muted-text">
                         {ag.department} · {ag.role}
                       </div>
@@ -124,6 +172,9 @@ export function AgentExplorerView({ routeParams }) {
                 <dd>
                   <StatusBadge status={selectedAgent.runtime_session_status || 'NO_ACTIVE_SESSION'} />
                   {selectedAgent.runtime_session_id ? ` (${selectedAgent.runtime_session_id})` : ''}
+                  <div className="muted-text" style={{ marginTop: '0.2rem' }}>
+                    {getStatusExplanation(selectedAgent.runtime_session_status || 'NO_ACTIVE_SESSION')}
+                  </div>
                 </dd>
               </div>
               <div>
@@ -134,7 +185,19 @@ export function AgentExplorerView({ routeParams }) {
               </div>
               <div>
                 <dt>Năng lực khai báo</dt>
-                <dd>{selectedAgent.capabilities.join(', ') || '—'}</dd>
+                <dd>
+                  {selectedAgent.capabilities.length ? (
+                    <div className="chip-row" style={{ justifyContent: 'flex-end' }}>
+                      {selectedAgent.capabilities.map((cap) => (
+                        <span key={cap} className="chip">
+                          {cap}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    '—'
+                  )}
+                </dd>
               </div>
               <div>
                 <dt>Task đang gắn</dt>

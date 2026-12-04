@@ -256,30 +256,32 @@ export function ResourceAndSettingsView({ routeParams }) {
           {usage.by_provider.length === 0 ? (
             <EmptyState title="Chưa có bản ghi tiêu thụ tài nguyên" />
           ) : (
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Provider</th>
-                  <th>Connection</th>
-                  <th>Total Tokens</th>
-                  <th>Actual Cost</th>
-                  <th>Nguồn dữ liệu</th>
-                </tr>
-              </thead>
-              <tbody>
-                {usage.by_provider.map((row, idx) => (
-                  <tr key={idx}>
-                    <td>{row.provider_id}</td>
-                    <td>{row.connection_id || '—'}</td>
-                    <td>{formatMetricOrUnavailable(row.total_tokens)}</td>
-                    <td>{formatCostUsdOrUnavailable(row.actual_cost_usd)}</td>
-                    <td>
-                      <StatusBadge status={row.telemetry_status} />
-                    </td>
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Provider</th>
+                    <th>Connection</th>
+                    <th>Total Tokens</th>
+                    <th>Actual Cost</th>
+                    <th>Nguồn dữ liệu</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {usage.by_provider.map((row, idx) => (
+                    <tr key={idx}>
+                      <td>{row.provider_id}</td>
+                      <td>{row.connection_id || '—'}</td>
+                      <td className="tabular-nums">{formatMetricOrUnavailable(row.total_tokens)}</td>
+                      <td className="tabular-nums">{formatCostUsdOrUnavailable(row.actual_cost_usd)}</td>
+                      <td>
+                        <StatusBadge status={row.telemetry_status} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </section>
       ) : null}
@@ -316,8 +318,9 @@ export function ResourceAndSettingsView({ routeParams }) {
             ))}
           </ul>
 
-          <h3>Thêm kết nối Provider mở rộng</h3>
-          <form className="stack-form" onSubmit={handleCreateConnection}>
+          <div className="subpanel-card">
+            <h3>Thêm kết nối Provider mở rộng</h3>
+            <form className="stack-form" onSubmit={handleCreateConnection}>
             <div className="form-row-2">
               <label>
                 Provider
@@ -386,6 +389,7 @@ export function ResourceAndSettingsView({ routeParams }) {
               Lưu kết nối BYOK
             </button>
           </form>
+          </div>
         </section>
       ) : null}
 
