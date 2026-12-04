@@ -214,6 +214,9 @@ def build_master_planning_prompt(
         "- Do NOT start execution, invoke shell tools, or modify files.\n"
         "- Do NOT mark any step or task COMPLETED or fabricate runtime/QA evidence.\n"
         "- Use ONLY workspace-relative read/write paths without '..' or protected system directories.\n"
+        "- Group independent steps with empty depends_on into parallel waves when multi-department.\n"
+        "- Leave missing_information as [] unless a genuine blocking ambiguity exists.\n"
+        "  When blocked, populate items like: {\"missing_field\": \"target\", \"question\": \"...\", \"reason\": \"...\", \"blocking\": true}.\n"
         "- Output ONLY valid JSON matching this schema with no markdown prose:\n"
         f"{json.dumps(schema_hint, indent=2)}\n\n"
         f"Active Eligible Worker Directory:\n{json.dumps(safe_workers, indent=2)}\n\n"
@@ -796,6 +799,8 @@ class MasterPlanningService:
         adapter_id: str | None = None,
         workspace_path: str | Path | None = None,
         max_json_retries: int = 1,
+        require_explicit_outputs: bool = False,
+        timeout_seconds: float = 120.0,
         approval_id: str | None = None,
         correlation_id: str | None = None,
     ) -> PlanningOutcome:
@@ -823,7 +828,11 @@ class MasterPlanningService:
             correlation_id=corr_id,
         )
 
-        clarifications = analyze_brief_completeness(brief, has_explicit_steps=False)
+        clarifications = analyze_brief_completeness(
+            brief,
+            has_explicit_steps=False,
+            require_explicit_outputs=require_explicit_outputs,
+        )
         if clarifications:
             return self.create_plan(
                 brief=brief,
@@ -868,6 +877,7 @@ class MasterPlanningService:
                 model_id=brief.preferred_model_id,
                 prompt=attempt_prompt,
                 workspace_path=effective_workspace,
+                timeout_seconds=max(5, min(600, int(round(timeout_seconds)))),
                 capabilities_required=["text_generation"],
                 execution_mode="text",
                 data_locality=(
@@ -924,8 +934,9 @@ class MasterPlanningService:
                 error_detail=last_error or "Engine failed to return a valid JSON Master work plan.",
             )
 
-        if parsed_payload.status == "NEEDS_CLARIFICATION":
-            missing_list = parsed_payload.missing_information or [
+        has_blocking_missing = any(item.blocking for item in parsed_payload.missing_information)
+        if parsed_payload.status == "NEEDS_CLARIFICATION" and (has_blocking_missing or not parsed_payload.steps):
+            missing_list = [item for item in parsed_payload.missing_information if item.blocking] or [
                 PlanningClarification(
                     missing_field="objective",
                     question="Additional specification is required to complete decomposition.",

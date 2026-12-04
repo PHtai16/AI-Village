@@ -1,18 +1,33 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { VILLAGE_MC_OBJECTS, VILLAGE_PALETTE } from './villageConfig.js';
+import { findCorridorPath } from './waypointGraph.js';
+
+const CAMERA_OFFSET = new THREE.Vector3(24, 27, 29);
 
 const CAMERA_PRESETS = {
-  overview: { pos: [0, 23, 32], target: [0, 0, 1] },
-  master: { pos: [4.8, 7.5, 5.8], target: [0, 0.9, -1.6] },
-  meeting: { pos: [-1.2, 7.2, 11.2], target: [-4.5, 0.9, 3.8] },
-  vault: { pos: [-1.8, 8.2, 6.2], target: [-7.2, 0.9, -0.5] },
-  servers: { pos: [8.8, 8.2, 2.2], target: [4.2, 0.9, -5.2] },
+  overview: { target: [0, 0, -1.0], zoom: 0.96 },
+  master: { target: [-4.0, 0, -0.5], zoom: 1.85 },
+  meeting: { target: [4.0, 0, 0], zoom: 1.85 },
+  vault: { target: [-12.0, 0, 0], zoom: 1.85 },
+  servers: { target: [11.5, 0, 8.8], zoom: 1.85 },
 };
 
-function makePlaqueSprite(title, bgHex = '#FFF9F0', borderHex = '#C9AD86') {
+const MAX_ACTIVE_PACKETS = 8;
+
+function makePastelMat(hex, roughness = 0.72, extra = {}) {
+  return new THREE.MeshStandardMaterial({
+    color: hex,
+    roughness,
+    metalness: 0.04,
+    ...extra,
+  });
+}
+
+function makePlaqueSprite(title, bgHex = '#FFF9F0', borderHex = '#C9AD86', textureBag = null) {
   const canvas = document.createElement('canvas');
   canvas.width = 320;
   canvas.height = 84;
@@ -28,22 +43,22 @@ function makePlaqueSprite(title, bgHex = '#FFF9F0', borderHex = '#C9AD86') {
   ctx.stroke();
 
   ctx.fillStyle = VILLAGE_PALETTE.textBrown;
-  ctx.font = 'bold 26px "Segoe UI", Arial, sans-serif';
+  ctx.font = 'bold 25px "Segoe UI", Arial, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const trimmed = String(title || '').slice(0, 22);
-  ctx.fillText(trimmed, 160, 43);
+  ctx.fillText(String(title || '').slice(0, 22), 160, 43);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
+  if (textureBag) textureBag.push(texture);
   const mat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2.4, 0.64, 1);
+  sprite.scale.set(2.3, 0.6, 1);
   return sprite;
 }
 
 function makeAlertBeacon() {
-  const geo = new THREE.OctahedronGeometry(0.22, 0);
+  const geo = new THREE.OctahedronGeometry(0.2, 0);
   const mat = new THREE.MeshStandardMaterial({
     color: '#F59E0B',
     emissive: '#F59E0B',
@@ -55,27 +70,19 @@ function makeAlertBeacon() {
   return mesh;
 }
 
-function buildPastelMat(hex, roughness = 0.72) {
-  return new THREE.MeshStandardMaterial({
-    color: hex,
-    roughness,
-    metalness: 0.04,
-  });
-}
-
 function buildProceduralChibi(accentHex) {
   const root = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.65, 0.38), buildPastelMat(accentHex, 0.6));
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.65, 0.38), makePastelMat(accentHex, 0.6));
   body.position.y = 0.58;
   body.castShadow = true;
   root.add(body);
 
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.54, 0.52), buildPastelMat('#FDE7D4', 0.65));
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.54, 0.52), makePastelMat('#FDE7D4', 0.65));
   head.position.y = 1.24;
   head.castShadow = true;
   root.add(head);
 
-  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.28, 0.2), buildPastelMat('#475569'));
+  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.28, 0.2), makePastelMat('#475569'));
   legL.position.set(-0.14, 0.14, 0);
   const legR = legL.clone();
   legR.position.x = 0.14;
@@ -83,22 +90,21 @@ function buildProceduralChibi(accentHex) {
   return root;
 }
 
-function buildMcObjectGroup(spec) {
+function buildMcObjectGroup(spec, textureBag) {
   const group = new THREE.Group();
   group.position.set(spec.position[0], spec.position[1], spec.position[2]);
   group.userData = { pickType: 'mc_object', componentId: spec.componentId, spec };
 
-  // Rounded pedestal
   const base = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.85, 0.92, 0.14, 18),
-    buildPastelMat('#FAF0E1', 0.8)
+    new THREE.CylinderGeometry(0.74, 0.82, 0.12, 18),
+    makePastelMat('#FAF0E1', 0.82)
   );
-  base.position.y = 0.07;
+  base.position.y = 0.06;
   base.receiveShadow = true;
   group.add(base);
 
-  const accentMat = buildPastelMat(spec.color, 0.55);
-  const woodMat = buildPastelMat(VILLAGE_PALETTE.woodPath, 0.75);
+  const accentMat = makePastelMat(spec.color, 0.55);
+  const woodMat = makePastelMat(VILLAGE_PALETTE.woodPath, 0.75);
   const screenMat = new THREE.MeshStandardMaterial({
     color: '#FFFFFF',
     emissive: spec.color,
@@ -108,118 +114,116 @@ function buildMcObjectGroup(spec) {
 
   switch (spec.propKind) {
     case 'desk': {
-      const top = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.14, 1.05), buildPastelMat('#FFF9F0', 0.6));
-      top.position.y = 0.8;
-      const body = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.68, 0.88), accentMat);
-      body.position.y = 0.41;
-      const monitor = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.55, 0.08), screenMat);
-      monitor.position.set(0, 1.18, -0.2);
+      const top = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.14, 0.96), makePastelMat('#FFF9F0', 0.6));
+      top.position.y = 0.78;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.66, 0.82), accentMat);
+      body.position.y = 0.4;
+      const monitor = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.5, 0.08), screenMat);
+      monitor.position.set(0, 1.15, -0.18);
       group.add(top, body, monitor);
       break;
     }
     case 'table_round': {
-      const top = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 0.12, 24), woodMat);
-      top.position.y = 0.78;
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 0.68, 12), accentMat);
-      stem.position.y = 0.4;
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(1.08, 1.08, 0.12, 24), woodMat);
+      top.position.y = 0.76;
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, 0.66, 12), accentMat);
+      stem.position.y = 0.38;
       group.add(top, stem);
       for (let i = 0; i < 4; i += 1) {
         const a = (i / 4) * Math.PI * 2;
-        const chair = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.22, 0.44, 12), accentMat);
-        chair.position.set(Math.cos(a) * 1.45, 0.25, Math.sin(a) * 1.45);
+        const chair = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.2, 0.42, 12), accentMat);
+        chair.position.set(Math.cos(a) * 1.38, 0.24, Math.sin(a) * 1.38);
         group.add(chair);
       }
       break;
     }
     case 'screen': {
-      const stand = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.3, 0.24), woodMat);
-      stand.position.y = 0.75;
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.1, 0.12), screenMat);
-      panel.position.y = 1.42;
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.24, 0.08), accentMat);
-      frame.position.set(0, 1.42, -0.04);
+      const stand = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.2, 0.22), woodMat);
+      stand.position.y = 0.68;
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.98, 0.1), screenMat);
+      panel.position.y = 1.32;
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.68, 1.1, 0.08), accentMat);
+      frame.position.set(0, 1.32, -0.04);
       group.add(stand, frame, panel);
       break;
     }
     case 'board':
     case 'board_small': {
-      const w = spec.propKind === 'board_small' ? 1.25 : 1.65;
-      const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.4, 8), woodMat);
-      postL.position.set(-w * 0.42, 0.75, 0);
+      const w = spec.propKind === 'board_small' ? 1.15 : 1.48;
+      const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.3, 8), woodMat);
+      postL.position.set(-w * 0.4, 0.7, 0);
       const postR = postL.clone();
-      postR.position.x = w * 0.42;
-      const board = new THREE.Mesh(new THREE.BoxGeometry(w, 1.05, 0.1), accentMat);
-      board.position.y = 1.25;
-      const face = new THREE.Mesh(new THREE.BoxGeometry(w - 0.18, 0.86, 0.12), buildPastelMat('#FFF9F0', 0.5));
-      face.position.y = 1.25;
+      postR.position.x = w * 0.4;
+      const board = new THREE.Mesh(new THREE.BoxGeometry(w, 0.96, 0.09), accentMat);
+      board.position.y = 1.18;
+      const face = new THREE.Mesh(new THREE.BoxGeometry(w - 0.16, 0.78, 0.11), makePastelMat('#FFF9F0', 0.5));
+      face.position.y = 1.18;
       group.add(postL, postR, board, face);
       break;
     }
     case 'cabinet':
     case 'server_rack': {
-      const box = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.65, 0.72), accentMat);
-      box.position.y = 0.92;
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.92, 1.5, 0.66), accentMat);
+      box.position.y = 0.84;
       group.add(box);
       for (let i = 0; i < 3; i += 1) {
         const stripe = new THREE.Mesh(
-          new THREE.BoxGeometry(0.76, 0.28, 0.76),
-          buildPastelMat(spec.propKind === 'server_rack' ? '#475569' : '#FFF9F0', 0.4)
+          new THREE.BoxGeometry(0.7, 0.24, 0.7),
+          makePastelMat(spec.propKind === 'server_rack' ? '#475569' : '#FFF9F0', 0.4)
         );
-        stripe.position.y = 0.48 + i * 0.44;
+        stripe.position.y = 0.44 + i * 0.4;
         group.add(stripe);
       }
       break;
     }
     case 'clock': {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 1.35, 10), woodMat);
-      post.position.y = 0.75;
-      const face = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.56, 0.14, 24), accentMat);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 1.25, 10), woodMat);
+      post.position.y = 0.7;
+      const face = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.12, 24), accentMat);
       face.rotation.x = Math.PI / 2;
-      face.position.y = 1.5;
-      const inner = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.16, 20), buildPastelMat('#FFF9F0'));
+      face.position.y = 1.4;
+      const inner = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.14, 20), makePastelMat('#FFF9F0'));
       inner.rotation.x = Math.PI / 2;
-      inner.position.y = 1.5;
+      inner.position.y = 1.4;
       group.add(post, face, inner);
       break;
     }
     case 'bell_post':
     case 'mailbox': {
-      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 0.95, 12), woodMat);
-      pillar.position.y = 0.54;
+      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.88, 12), woodMat);
+      pillar.position.y = 0.5;
       const top =
         spec.propKind === 'bell_post'
-          ? new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.52, 16), accentMat)
-          : new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.45, 0.52), accentMat);
-      top.position.y = 1.18;
+          ? new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.48, 16), accentMat)
+          : new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.42, 0.48), accentMat);
+      top.position.y = 1.1;
       group.add(pillar, top);
       break;
     }
     case 'bin': {
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.36, 0.82, 16), accentMat);
-      body.position.y = 0.5;
-      const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.49, 0.49, 0.12, 16), woodMat);
-      lid.position.y = 0.94;
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.34, 0.76, 16), accentMat);
+      body.position.y = 0.46;
+      const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.1, 16), woodMat);
+      lid.position.y = 0.88;
       group.add(body, lid);
       break;
     }
     default: {
-      const stand = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.95, 0.65), woodMat);
-      stand.position.y = 0.56;
-      const top = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.55, 0.25), accentMat);
-      top.position.y = 1.24;
+      const stand = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.88, 0.6), woodMat);
+      stand.position.y = 0.52;
+      const top = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.5, 0.22), accentMat);
+      top.position.y = 1.16;
       top.rotation.x = -0.25;
       group.add(stand, top);
       break;
     }
   }
 
-  // Invisible generous click hitbox
   const hitbox = new THREE.Mesh(
-    new THREE.BoxGeometry(1.75, 2.2, 1.75),
+    new THREE.BoxGeometry(1.55, 2.0, 1.55),
     new THREE.MeshBasicMaterial({ visible: false })
   );
-  hitbox.position.y = 1.1;
-  hitbox.userData = { pickType: 'mc_object', componentId: spec.componentId, spec };
+  hitbox.position.y = 1.0;
   group.add(hitbox);
 
   group.traverse((child) => {
@@ -230,79 +234,171 @@ function buildMcObjectGroup(spec) {
     child.userData = { pickType: 'mc_object', componentId: spec.componentId, spec };
   });
 
-  const plaque = makePlaqueSprite(spec.shortLabel, '#FFF9F0', spec.color);
+  const plaque = makePlaqueSprite(spec.shortLabel, '#FFF9F0', spec.color, textureBag);
   if (plaque) {
-    plaque.position.y = 2.35;
+    plaque.position.y = 2.15;
     group.add(plaque);
   }
 
   const beacon = makeAlertBeacon();
-  beacon.position.y = 2.85;
+  beacon.position.y = 2.6;
   group.add(beacon);
 
   return { group, beacon, screenMat };
 }
 
-function buildDepartmentCottage(deptLayout) {
+function buildDepartmentRoom(deptLayout, cutawayWallList, textureBag) {
   const group = new THREE.Group();
-  group.position.set(deptLayout.position[0], 0, deptLayout.position[2]);
-  group.rotation.y = deptLayout.facingYaw;
+  const [cx, , cz] = deptLayout.position;
+  const [rw, rd] = deptLayout.size || [7.2, 6.0];
+  group.position.set(cx, 0, cz);
 
-  const basePad = new THREE.Mesh(
-    new THREE.BoxGeometry(5.6, 0.18, 4.8),
-    buildPastelMat('#FFF9F0', 0.85)
+  // Cream floor border + pastel interior rug
+  const floorBase = new THREE.Mesh(
+    new THREE.BoxGeometry(rw, 0.14, rd),
+    makePastelMat('#FFF9F0', 0.86)
   );
-  basePad.position.y = 0.09;
-  basePad.receiveShadow = true;
-  group.add(basePad);
+  floorBase.position.y = 0.07;
+  floorBase.receiveShadow = true;
+  group.add(floorBase);
 
-  const rug = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.04, 3.8), buildPastelMat(deptLayout.color, 0.85));
-  rug.position.y = 0.2;
+  const rug = new THREE.Mesh(
+    new THREE.BoxGeometry(rw - 0.55, 0.04, rd - 0.55),
+    makePastelMat(deptLayout.color, 0.84)
+  );
+  rug.position.y = 0.16;
   rug.receiveShadow = true;
   group.add(rug);
 
-  const wallMat = buildPastelMat('#FFF5E8', 0.78);
-  const backWall = new THREE.Mesh(new THREE.BoxGeometry(5.3, 2.35, 0.18), wallMat);
-  backWall.position.set(0, 1.35, -2.15);
-  const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.1, 4.4), wallMat);
-  leftWall.position.set(-2.55, 1.22, 0);
-  const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.1, 4.4), wallMat);
-  rightWall.position.set(2.55, 1.22, 0);
+  const creamWallHex = '#FFF5E8';
+  const wallH = 2.05;
+  const wallY = wallH / 2 + 0.14;
+  const thick = 0.16;
+  const doorGap = 1.9;
+  const sideSeg = Math.max(0.8, (rw - doorGap) / 2);
 
-  // Cutaway colorful pastel gable trim at back so front stays open
-  const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(5.7, 0.35, 1.25), buildPastelMat(deptLayout.color, 0.65));
-  roofTrim.position.set(0, 2.65, -1.75);
-  group.add(backWall, leftWall, rightWall, roofTrim);
+  const addWallSeg = (w, h, d, x, y, z, isCutaway = false, hex = creamWallHex) => {
+    const mat = makePastelMat(hex, 0.78, isCutaway ? { transparent: true, opacity: 1.0 } : {});
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    mesh.position.set(x, y, z);
+    if (isCutaway) {
+      mesh.userData.isCutawayWall = true;
+      cutawayWallList.push(mesh);
+    }
+    group.add(mesh);
+    return mesh;
+  };
 
-  // Interior work desk + monitor
-  const desk = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.12, 1.0), buildPastelMat(VILLAGE_PALETTE.woodPath, 0.7));
-  desk.position.set(0, 0.84, -1.1);
-  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.7, 0.8), buildPastelMat(VILLAGE_PALETTE.woodDark));
-  legL.position.set(-1.1, 0.45, -1.1);
-  const legR = legL.clone();
-  legR.position.x = 1.1;
-  const monitor = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.45, 0.08), buildPastelMat('#CBE4F9', 0.4));
-  monitor.position.set(0, 1.12, -1.25);
-  group.add(desk, legL, legR, monitor);
+  // Left & Right structural walls (cutaway lowered height along center viewing axis)
+  const nsDoor = deptLayout.doorFace === 'ns';
+  addWallSeg(thick, wallH, rd, -rw / 2 + thick / 2, wallY, 0, false);
+  addWallSeg(thick, wallH, rd, rw / 2 - thick / 2, wallY, 0, true);
 
-  // Mini tree beside cottage entrance
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 0.65, 8), buildPastelMat('#C9AD86'));
-  trunk.position.set(2.9, 0.35, 1.8);
-  const crown = new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 10), buildPastelMat('#B7E4C7', 0.85));
-  crown.position.set(2.9, 0.95, 1.8);
-  group.add(trunk, crown);
+  // North wall (+ doorway when facing north or ns)
+  if (deptLayout.doorFace === 'north' || nsDoor) {
+    addWallSeg(sideSeg, 0.42, thick, -rw / 2 + sideSeg / 2, 0.35, -rd / 2 + thick / 2, true);
+    addWallSeg(sideSeg, 0.42, thick, rw / 2 - sideSeg / 2, 0.35, -rd / 2 + thick / 2, true);
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: deptLayout.color,
+      transparent: true,
+      opacity: 0.22,
+      roughness: 0.25,
+      depthWrite: false,
+    });
+    const glassL = new THREE.Mesh(new THREE.BoxGeometry(sideSeg, 0.95, 0.08), glassMat);
+    glassL.position.set(-rw / 2 + sideSeg / 2, 1.02, -rd / 2 + thick / 2);
+    const glassR = glassL.clone();
+    glassR.position.x = rw / 2 - sideSeg / 2;
+    group.add(glassL, glassR);
+  } else {
+    addWallSeg(rw, wallH, thick, 0, wallY, -rd / 2 + thick / 2, false);
+    // Top pastel crown trim on back wall
+    addWallSeg(rw + 0.1, 0.18, 0.26, 0, wallH + 0.22, -rd / 2 + thick / 2, false, deptLayout.color);
+  }
+
+  // South wall (+ low cutaway & frosted divider when facing south or ns)
+  if (deptLayout.doorFace === 'south' || nsDoor) {
+    addWallSeg(sideSeg, 0.34, thick, -rw / 2 + sideSeg / 2, 0.31, rd / 2 - thick / 2, true);
+    addWallSeg(sideSeg, 0.34, thick, rw / 2 - sideSeg / 2, 0.31, rd / 2 - thick / 2, true);
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      transparent: true,
+      opacity: 0.22,
+      roughness: 0.2,
+      depthWrite: false,
+    });
+    const glassL = new THREE.Mesh(new THREE.BoxGeometry(sideSeg, 0.82, 0.07), glassMat);
+    glassL.position.set(-rw / 2 + sideSeg / 2, 0.88, rd / 2 - thick / 2);
+    const glassR = glassL.clone();
+    glassR.position.x = rw / 2 - sideSeg / 2;
+    group.add(glassL, glassR);
+  } else {
+    addWallSeg(rw, 0.36, thick, 0, 0.32, rd / 2 - thick / 2, true);
+    addWallSeg(rw + 0.1, 0.14, 0.22, 0, 0.56, rd / 2 - thick / 2, true, deptLayout.color);
+  }
+
+  // 1 Functional Signature Prop per Department Room (keeps cutaway interior airy and readable)
+  const woodMat = makePastelMat(VILLAGE_PALETTE.woodPath, 0.72);
+  const accentMat = makePastelMat(deptLayout.color, 0.55);
+  const darkMat = makePastelMat('#475569', 0.45);
+  const propZ = deptLayout.doorFace === 'north' ? 1.55 : -1.45;
+
+  switch (deptLayout.propKind) {
+    case 'reception_counter': {
+      const counter = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.92, 0.75), makePastelMat('#FFF9F0', 0.6));
+      counter.position.set(0, 0.6, propZ);
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.22, 0.8), accentMat);
+      trim.position.set(0, 0.98, propZ);
+      group.add(counter, trim);
+      break;
+    }
+    case 'dev_rack': {
+      const desk = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.12, 0.95), woodMat);
+      desk.position.set(0, 0.82, propZ);
+      const monL = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.48, 0.08), darkMat);
+      monL.position.set(-0.65, 1.14, propZ - 0.15);
+      const monR = monL.clone();
+      monR.position.x = 0.65;
+      group.add(desk, monL, monR);
+      break;
+    }
+    case 'vault_archive':
+    case 'qa_bench': {
+      const shelf = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.35, 0.65), woodMat);
+      shelf.position.set(0, 0.82, propZ + 0.3);
+      const topAccent = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.18, 0.7), accentMat);
+      topAccent.position.set(0, 1.55, propZ + 0.3);
+      group.add(shelf, topAccent);
+      break;
+    }
+    default: {
+      const desk = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.12, 0.92), woodMat);
+      desk.position.set(0, 0.8, propZ);
+      const monitor = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.46, 0.08), darkMat);
+      monitor.position.set(0, 1.1, propZ - 0.12);
+      const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.12, 0.36, 10), accentMat);
+      lamp.position.set(0.82, 1.04, propZ);
+      group.add(desk, monitor, lamp);
+      break;
+    }
+  }
 
   group.traverse((child) => {
-    if (child.isMesh) {
+    if (child.isMesh && !child.material?.transparent) {
       child.castShadow = true;
       child.receiveShadow = true;
-      child.userData = { pickType: 'department', departmentId: deptLayout.department_id, deptLayout };
     }
+    child.userData = {
+      ...child.userData,
+      pickType: 'department',
+      departmentId: deptLayout.department_id,
+      deptLayout,
+    };
   });
 
-  const sign = makePlaqueSprite(deptLayout.department_id.toUpperCase(), deptLayout.color, '#FFF9F0');
+  const sign = makePlaqueSprite(deptLayout.name || deptLayout.department_id.toUpperCase(), '#FFF9F0', deptLayout.color, textureBag);
   if (sign) {
-    sign.position.set(0, 3.25, -1.4);
+    sign.position.set(0, 2.55, deptLayout.doorFace === 'north' ? 2.45 : -2.45);
     group.add(sign);
   }
 
@@ -331,24 +427,38 @@ export class VillageSceneEngine {
     this.paused = false;
     this.rafId = null;
     this.lastRenderTime = 0;
+    this.lastWallCheckTime = 0;
+    this.lastLabelLayoutTime = 0;
     this.clock = new THREE.Clock();
     this.raycaster = new THREE.Raycaster();
+    this.wallRaycaster = new THREE.Raycaster();
+    this._tmpProjVec = new THREE.Vector3();
+    this._tmpCamDir = new THREE.Vector3();
     this.pointerDownPos = null;
     this.camTween = null;
+    this.viewportWidth = 800;
+    this.viewportHeight = 520;
+    this.selectedAgentId = null;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(VILLAGE_PALETTE.creamBg);
-    this.scene.fog = new THREE.Fog(VILLAGE_PALETTE.creamBg, 46, 95);
+    this.scene.background = new THREE.Color(VILLAGE_PALETTE.studioBg);
+    this.scene.fog = new THREE.Fog(VILLAGE_PALETTE.studioBg, 75, 145);
 
+    this.archGroup = new THREE.Group();
     this.deptGroup = new THREE.Group();
-    this.foliageGroup = new THREE.Group();
     this.agentsGroup = new THREE.Group();
     this.objectsGroup = new THREE.Group();
+    this.fxGroup = new THREE.Group();
+
     this.mcObjectMap = new Map();
     this.agentEntries = new Map();
     this.gltfCache = new Map();
+    this.cutawayWalls = [];
+    this.activePackets = [];
+    this.createdTextures = [];
     this.deptSignature = '';
     this.hoveredKey = null;
+    this.meetingRingMat = null;
 
     this._initRendererAndScene();
   }
@@ -356,9 +466,14 @@ export class VillageSceneEngine {
   _initRendererAndScene() {
     const width = Math.max(320, this.containerEl.clientWidth || 800);
     const height = Math.max(280, this.containerEl.clientHeight || 520);
+    this.viewportWidth = width;
+    this.viewportHeight = height;
 
     try {
-      this.renderer = new THREE.WebGLRenderer({ antialias: this.gpuMode !== 'eco', powerPreference: 'high-performance' });
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: this.gpuMode !== 'eco',
+        powerPreference: 'high-performance',
+      });
     } catch (err) {
       this.onWebGLUnavailable?.(err);
       return;
@@ -374,48 +489,78 @@ export class VillageSceneEngine {
     this.renderer.setSize(width, height);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this._applyGpuSettings();
 
     this.containerEl.innerHTML = '';
     this.containerEl.appendChild(this.renderer.domElement);
 
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.5, 160);
-    this.camera.position.set(...CAMERA_PRESETS.overview.pos);
+    // Crisp CSS2DRenderer overlay for anti-overlapping agent labels
+    this.labelRenderer = new CSS2DRenderer();
+    this.labelRenderer.setSize(width, height);
+    this.labelRenderer.domElement.style.position = 'absolute';
+    this.labelRenderer.domElement.style.inset = '0';
+    this.labelRenderer.domElement.style.pointerEvents = 'none';
+    this.labelRenderer.domElement.style.overflow = 'hidden';
+    this.containerEl.appendChild(this.labelRenderer.domElement);
+
+    // 2.5D Orthographic Camera with fit-contain frustum covering 34m x 26m HQ
+    this.camera = new THREE.OrthographicCamera(-20, 20, 15, -15, 0.5, 160);
+    this.camera.position.copy(CAMERA_OFFSET);
+    this._updateOrthoFrustum(width, height);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
-    this.controls.minDistance = 8;
-    this.controls.maxDistance = 54;
-    this.controls.minPolarAngle = 0.25;
-    this.controls.maxPolarAngle = Math.PI / 2 - 0.12;
+    this.controls.minZoom = 0.65;
+    this.controls.maxZoom = 3.2;
+    this.controls.minPolarAngle = Math.PI * 0.16;
+    this.controls.maxPolarAngle = Math.PI * 0.4;
     this.controls.target.set(...CAMERA_PRESETS.overview.target);
+    this.camera.zoom = CAMERA_PRESETS.overview.zoom;
+    this.camera.position.copy(this.controls.target).add(CAMERA_OFFSET);
+    this.camera.updateProjectionMatrix();
     this.controls.update();
 
+    this._applyGpuSettings();
     this._buildLighting();
-    this._buildStaticVillageGround();
+    this._buildDollhouseFloorplan();
     this._buildMcObjects();
 
-    this.scene.add(this.foliageGroup);
+    this.scene.add(this.archGroup);
     this.scene.add(this.deptGroup);
     this.scene.add(this.objectsGroup);
     this.scene.add(this.agentsGroup);
+    this.scene.add(this.fxGroup);
 
     this._bindEvents();
     this._animate();
   }
 
+  _updateOrthoFrustum(width, height) {
+    if (!this.camera) return;
+    const aspect = Math.max(0.35, width / Math.max(1, height));
+    const halfH = Math.max(15, 22 / aspect);
+    const halfW = halfH * aspect;
+    this.camera.left = -halfW;
+    this.camera.right = halfW;
+    this.camera.top = halfH;
+    this.camera.bottom = -halfH;
+    this.camera.updateProjectionMatrix();
+    this.viewportWidth = width;
+    this.viewportHeight = height;
+    this.labelRenderer?.setSize(width, height);
+  }
+
   _buildLighting() {
-    const hemi = new THREE.HemisphereLight('#FFFDF7', '#E2D4C0', 1.15);
+    const hemi = new THREE.HemisphereLight('#FFFDF8', '#E5D6C3', 1.25);
     this.scene.add(hemi);
 
-    this.sunLight = new THREE.DirectionalLight('#FFF6E5', 1.25);
+    this.sunLight = new THREE.DirectionalLight('#FFF5E2', 1.15);
     this.sunLight.position.set(18, 28, 20);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 4;
-    this.sunLight.shadow.camera.far = 75;
-    const d = 28;
+    this.sunLight.shadow.camera.far = 80;
+    const d = 24;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -423,60 +568,116 @@ export class VillageSceneEngine {
     this.scene.add(this.sunLight);
   }
 
-  _buildStaticVillageGround() {
-    // Large soft meadow base
-    const meadow = new THREE.Mesh(
-      new THREE.CylinderGeometry(30, 31, 0.8, 48),
-      buildPastelMat(VILLAGE_PALETTE.meadow, 0.92)
+  _buildDollhouseFloorplan() {
+    // Unified 35.6m x 26.8m Dollhouse slab + dark wood baseboard trim
+    const outerSlab = new THREE.Mesh(
+      new THREE.BoxGeometry(36.0, 0.34, 27.2),
+      makePastelMat(VILLAGE_PALETTE.floorSlab, 0.9)
     );
-    meadow.position.y = -0.45;
-    meadow.receiveShadow = true;
-    this.scene.add(meadow);
+    outerSlab.position.y = -0.17;
+    outerSlab.receiveShadow = true;
+    this.archGroup.add(outerSlab);
 
-    // Central Plaza stone/cream platform
-    const plaza = new THREE.Mesh(
-      new THREE.CylinderGeometry(10.6, 10.9, 0.14, 36),
-      buildPastelMat(VILLAGE_PALETTE.plazaTile, 0.86)
+    const creamSurface = new THREE.Mesh(
+      new THREE.BoxGeometry(34.6, 0.06, 25.8),
+      makePastelMat(VILLAGE_PALETTE.plazaTile, 0.86)
     );
-    plaza.position.y = 0.02;
-    plaza.receiveShadow = true;
-    this.scene.add(plaza);
+    creamSurface.position.y = 0.01;
+    creamSurface.receiveShadow = true;
+    this.archGroup.add(creamSurface);
 
-    // Glass Meeting Gazebo roof ring
-    const gazeboRoof = new THREE.Mesh(
-      new THREE.CylinderGeometry(2.6, 3.0, 0.25, 16),
-      buildPastelMat('#DCD0F5', 0.6)
+    // Connected Oak Wood Corridors linking North Row, Central Spine & South Row
+    const oakMat = makePastelMat(VILLAGE_PALETTE.woodPath, 0.8);
+    const northHall = new THREE.Mesh(new THREE.BoxGeometry(32.2, 0.07, 1.85), oakMat);
+    northHall.position.set(0, 0.025, -4.5);
+    northHall.receiveShadow = true;
+    const southHall = new THREE.Mesh(new THREE.BoxGeometry(32.2, 0.07, 1.85), oakMat);
+    southHall.position.set(0, 0.025, 4.5);
+    southHall.receiveShadow = true;
+    const centerConnector = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.07, 10.6), oakMat);
+    centerConnector.position.set(0, 0.025, 0);
+    centerConnector.receiveShadow = true;
+    const westConnector = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.07, 10.6), oakMat);
+    westConnector.position.set(-12, 0.025, 0);
+    westConnector.receiveShadow = true;
+    const eastConnector = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.07, 10.6), oakMat);
+    eastConnector.position.set(12, 0.025, 0);
+    eastConnector.receiveShadow = true;
+    this.archGroup.add(northHall, southHall, centerConnector, westConnector, eastConnector);
+
+    // Central Master Hub Pad (x=-4, z=0)
+    const hubRug = new THREE.Mesh(
+      new THREE.BoxGeometry(6.8, 0.08, 6.2),
+      makePastelMat('#FFF5E8', 0.82)
     );
-    gazeboRoof.position.set(-4.5, 2.75, 3.8);
-    this.scene.add(gazeboRoof);
-    for (let i = 0; i < 4; i += 1) {
-      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 2.65, 8), buildPastelMat('#FFF9F0'));
-      col.position.set(-4.5 + Math.cos(a) * 2.2, 1.35, 3.8 + Math.sin(a) * 2.2);
-      this.scene.add(col);
+    hubRug.position.set(-4.0, 0.04, 0);
+    hubRug.receiveShadow = true;
+    this.archGroup.add(hubRug);
+    const hubLabel = makePlaqueSprite('MASTER COMMAND HUB', '#FFF9F0', '#F8C8DC', this.createdTextures);
+    if (hubLabel) {
+      hubLabel.position.set(-4.0, 2.55, -3.1);
+      this.archGroup.add(hubLabel);
     }
 
-    // Perimeter low-poly village trees (can be hidden in Eco mode)
-    for (let i = 0; i < 16; i += 1) {
-      const a = (i / 16) * Math.PI * 2;
-      const r = 25.5 + (i % 2) * 1.8;
-      const tree = new THREE.Group();
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 1.0, 8), buildPastelMat('#C9AD86'));
-      trunk.position.y = 0.5;
-      const crown = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(0.95, 0),
-        buildPastelMat(i % 2 === 0 ? '#B7E4C7' : '#CDE7F7', 0.85)
-      );
-      crown.position.y = 1.45;
-      tree.add(trunk, crown);
-      tree.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
-      this.foliageGroup.add(tree);
+    // Central Frosted Glass Meeting Room (x=+4, z=0)
+    const meetingFloor = new THREE.Mesh(
+      new THREE.BoxGeometry(6.8, 0.08, 6.2),
+      makePastelMat('#EFE8FB', 0.8)
+    );
+    meetingFloor.position.set(4.0, 0.04, 0);
+    meetingFloor.receiveShadow = true;
+    this.archGroup.add(meetingFloor);
+
+    this.meetingRingMat = new THREE.MeshStandardMaterial({
+      color: '#DCD0F5',
+      emissive: '#8B5CF6',
+      emissiveIntensity: 0.06,
+      roughness: 0.45,
+    });
+    const meetingRing = new THREE.Mesh(new THREE.RingGeometry(1.75, 2.02, 32), this.meetingRingMat);
+    meetingRing.rotation.x = -Math.PI / 2;
+    meetingRing.position.set(4.0, 0.09, 0.2);
+    this.archGroup.add(meetingRing);
+
+    const frostedGlassMat = new THREE.MeshStandardMaterial({
+      color: '#DCD0F5',
+      transparent: true,
+      opacity: 0.22,
+      roughness: 0.18,
+      depthWrite: false,
+    });
+    const glassWestTop = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.35, 2.1), frostedGlassMat);
+    glassWestTop.position.set(0.65, 0.85, -1.9);
+    const glassWestBot = glassWestTop.clone();
+    glassWestBot.position.z = 1.9;
+    const glassEast = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.35, 5.8), frostedGlassMat);
+    glassEast.position.set(7.35, 0.85, 0);
+    this.archGroup.add(glassWestTop, glassWestBot, glassEast);
+
+    const meetLabel = makePlaqueSprite('PHÒNG HỌP KÍNH', '#FFF9F0', '#DCD0F5', this.createdTextures);
+    if (meetLabel) {
+      meetLabel.position.set(4.0, 2.55, -3.1);
+      this.archGroup.add(meetLabel);
+    }
+
+    // South-East Operations & Cafe Corner (x=+12, z=+8.8)
+    const opsFloor = new THREE.Mesh(
+      new THREE.BoxGeometry(7.2, 0.1, 6.0),
+      makePastelMat('#E8EEF5', 0.85)
+    );
+    opsFloor.position.set(12.0, 0.05, 8.8);
+    opsFloor.receiveShadow = true;
+    this.archGroup.add(opsFloor);
+    const opsLabel = makePlaqueSprite('TRẠM HẠ TẦNG & OPS', '#FFF9F0', '#CBE4F9', this.createdTextures);
+    if (opsLabel) {
+      opsLabel.position.set(12.0, 2.55, 11.4);
+      this.archGroup.add(opsLabel);
     }
   }
 
   _buildMcObjects() {
     for (const spec of VILLAGE_MC_OBJECTS) {
-      const item = buildMcObjectGroup(spec);
+      const item = buildMcObjectGroup(spec, this.createdTextures);
       this.mcObjectMap.set(spec.componentId, item);
       this.objectsGroup.add(item.group);
     }
@@ -510,68 +711,145 @@ export class VillageSceneEngine {
     if (this.sunLight) {
       this.sunLight.castShadow = !isEco;
     }
-    this.foliageGroup.visible = !isEco;
   }
 
   focusCamera(presetName, customPos = null, customTarget = null) {
-    const preset = customPos && customTarget ? { pos: customPos, target: customTarget } : CAMERA_PRESETS[presetName];
-    if (!preset || !this.camera || !this.controls) return;
+    if (!this.camera || !this.controls) return;
+    let endTarget;
+    let endZoom;
+    if (customTarget) {
+      endTarget = new THREE.Vector3(...customTarget);
+      endZoom = 1.9;
+    } else {
+      const preset = CAMERA_PRESETS[presetName] || CAMERA_PRESETS.overview;
+      endTarget = new THREE.Vector3(...preset.target);
+      endZoom = preset.zoom;
+    }
+    const endPos = endTarget.clone().add(CAMERA_OFFSET);
     this.camTween = {
       startPos: this.camera.position.clone(),
-      endPos: new THREE.Vector3(...preset.pos),
+      endPos: customPos && !this.camera.isOrthographicCamera ? new THREE.Vector3(...customPos) : endPos,
       startTarget: this.controls.target.clone(),
-      endTarget: new THREE.Vector3(...preset.target),
+      endTarget,
+      startZoom: this.camera.zoom,
+      endZoom,
       progress: 0,
     };
+  }
+
+  focusPosition(positionArr) {
+    if (Array.isArray(positionArr) && positionArr.length >= 3) {
+      this.focusCamera(null, null, [positionArr[0], 0, positionArr[2]]);
+    }
+  }
+
+  enqueueFxEvent(entry) {
+    if (this.disposed || this.gpuMode === 'eco' || !entry) return;
+    const type = String(entry.event_type || '').toLowerCase();
+    const interested =
+      type.startsWith('handoff.') ||
+      type.startsWith('meeting.') ||
+      type === 'artifact.submitted' ||
+      type.includes('tool_execution') ||
+      type.startsWith('worker_session.');
+    if (!interested) return;
+
+    while (this.activePackets.length >= MAX_ACTIVE_PACKETS) {
+      const oldest = this.activePackets.shift();
+      this._disposePacket(oldest);
+    }
+
+    const actorEntry = entry.actor_id ? this.agentEntries.get(entry.actor_id) : null;
+    const targetEntry = entry.redacted_payload?.to_agent_id
+      ? this.agentEntries.get(entry.redacted_payload.to_agent_id)
+      : null;
+
+    const startVec = actorEntry
+      ? actorEntry.group.position.clone().add(new THREE.Vector3(0, 1.3, 0))
+      : new THREE.Vector3(-4.0, 1.3, -0.5);
+    let endVec = new THREE.Vector3(-4.0, 1.3, -0.5);
+    if (targetEntry) {
+      endVec = targetEntry.group.position.clone().add(new THREE.Vector3(0, 1.3, 0));
+    } else if (type.startsWith('meeting.')) {
+      endVec = new THREE.Vector3(4.0, 1.2, 0.2);
+    } else if (type === 'artifact.submitted') {
+      endVec = new THREE.Vector3(-14.0, 1.2, -1.8);
+    }
+
+    const midVec = startVec.clone().lerp(endVec, 0.5);
+    midVec.y += Math.max(2.2, startVec.distanceTo(endVec) * 0.28);
+
+    const curve = new THREE.QuadraticBezierCurve3(startVec, midVec, endVec);
+    const color = type.startsWith('meeting.')
+      ? '#8B5CF6'
+      : type === 'artifact.submitted'
+      ? '#10B981'
+      : '#F59E0B';
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.24, 10, 10),
+      new THREE.MeshStandardMaterial({
+        color,
+        emissive: color,
+        emissiveIntensity: 0.6,
+        roughness: 0.25,
+      })
+    );
+    mesh.position.copy(startVec);
+    this.fxGroup.add(mesh);
+    this.activePackets.push({ mesh, curve, progress: 0 });
+  }
+
+  _disposePacket(pkt) {
+    if (!pkt?.mesh) return;
+    this.fxGroup.remove(pkt.mesh);
+    pkt.mesh.geometry?.dispose?.();
+    pkt.mesh.material?.dispose?.();
   }
 
   syncWorldState(worldState) {
     if (!this.renderer || this.disposed) return;
 
-    // 1. Sync dynamic Department Cottages & walkways when layout changes
+    // 1. Sync dynamic Department Rooms inside 34m x 26m Dollhouse
     const deptSig = (worldState.departmentLayouts || []).map((d) => d.department_id).join('|');
     if (deptSig !== this.deptSignature) {
       this.deptSignature = deptSig;
+      this.cutawayWalls = [];
       this._clearGroup(this.deptGroup);
       for (const layout of worldState.departmentLayouts || []) {
-        const walkway = new THREE.Mesh(
-          new THREE.BoxGeometry(1.5, 0.06, layout.walkwayLength),
-          buildPastelMat(VILLAGE_PALETTE.woodPath, 0.85)
-        );
-        walkway.position.set(...layout.walkwayMidpoint);
-        walkway.rotation.y = layout.facingYaw;
-        walkway.receiveShadow = true;
-        this.deptGroup.add(walkway);
-        this.deptGroup.add(buildDepartmentCottage(layout));
+        this.deptGroup.add(buildDepartmentRoom(layout, this.cutawayWalls, this.createdTextures));
       }
     }
 
-    // 2. Sync real beacons on 18 mc.* objects
+    // 2. Sync real beacons on 18 mc.* objects + glass meeting room status
     const inboxItem = this.mcObjectMap.get('mc.action_inbox');
-    if (inboxItem) {
-      inboxItem.beacon.visible = worldState.pendingInboxCount > 0;
-    }
+    if (inboxItem) inboxItem.beacon.visible = worldState.pendingInboxCount > 0;
     const notifItem = this.mcObjectMap.get('mc.notifications');
-    if (notifItem) {
-      notifItem.beacon.visible = worldState.unreadNotificationCount > 0;
-    }
+    if (notifItem) notifItem.beacon.visible = worldState.unreadNotificationCount > 0;
     const monitorItem = this.mcObjectMap.get('mc.operations_monitor');
     if (monitorItem) {
       monitorItem.screenMat.emissiveIntensity = worldState.activeTasksCount > 0 ? 0.55 : 0.2;
     }
+    const hasActiveMeeting = (worldState.activeMeetings || []).length > 0;
     const meetItem = this.mcObjectMap.get('mc.meeting_room');
     if (meetItem) {
-      meetItem.beacon.visible = (worldState.activeMeetings || []).length > 0;
+      meetItem.beacon.visible = hasActiveMeeting;
       meetItem.beacon.material.color.set('#8B5CF6');
       meetItem.beacon.material.emissive.set('#8B5CF6');
     }
+    if (this.meetingRingMat) {
+      this.meetingRingMat.emissiveIntensity = hasActiveMeeting ? 0.65 : 0.06;
+    }
 
-    // 3. Sync real Agent avatars + Kenney GLB clips
+    // 3. Sync real Agent avatars + corridor waypoint routes
     const incomingIds = new Set(Object.keys(worldState.agentStates || {}));
     for (const [aid, existing] of this.agentEntries.entries()) {
       if (!incomingIds.has(aid)) {
         this.agentsGroup.remove(existing.group);
-        existing.mixer?.stopAllAction();
+        existing.labelObj?.element?.remove();
+        if (existing.mixer) {
+          existing.mixer.stopAllAction();
+          existing.mixer.uncacheRoot(existing.group);
+        }
         this.agentEntries.delete(aid);
       }
     }
@@ -582,20 +860,29 @@ export class VillageSceneEngine {
         entry = this._createAgentEntry(st);
         this.agentEntries.set(aid, entry);
         this.agentsGroup.add(entry.group);
-        this._loadKenneyModelForEntry(entry, st.visual.modelUrl, st.animationClip);
+        this._loadKenneyModelForEntry(entry, st.visual.modelUrl, st.visual.scale || 1.0, st.animationClip);
       }
       entry.stateData = st;
-      entry.targetPos.set(st.anchor[0], st.anchor[1], st.anchor[2]);
+
+      const destChanged =
+        Math.hypot(entry.finalTargetPos.x - st.anchor[0], entry.finalTargetPos.z - st.anchor[2]) > 0.22;
+      if (destChanged) {
+        entry.finalTargetPos.set(st.anchor[0], st.anchor[1], st.anchor[2]);
+        const curArr = [entry.group.position.x, entry.group.position.y, entry.group.position.z];
+        entry.waypoints = findCorridorPath(curArr, st.anchor).map((pt) => new THREE.Vector3(...pt));
+      }
       entry.targetYaw = st.yaw;
-      entry.ringMat.color.set(
+
+      const stateColor =
         st.villageState === 'RUNNING'
           ? VILLAGE_PALETTE.runningGreen
           : st.villageState === 'BLOCKED'
           ? VILLAGE_PALETTE.alertOrange
           : st.villageState === 'IN_MEETING'
           ? '#8B5CF6'
-          : st.visual.badgeColor
-      );
+          : st.visual.badgeColor;
+
+      entry.ringMat.color.set(stateColor);
       entry.beacon.visible = st.villageState === 'BLOCKED' || st.villageState === 'RUNNING';
       entry.beacon.material.color.set(
         st.villageState === 'BLOCKED' ? VILLAGE_PALETTE.alertOrange : VILLAGE_PALETTE.runningGreen
@@ -603,7 +890,10 @@ export class VillageSceneEngine {
       entry.beacon.material.emissive.set(
         st.villageState === 'BLOCKED' ? VILLAGE_PALETTE.alertOrange : VILLAGE_PALETTE.runningGreen
       );
-      if (entry.group.position.distanceTo(entry.targetPos) <= 0.12) {
+      entry.labelInnerEl.dataset.state = st.villageState;
+      entry.dotEl.style.background = stateColor;
+
+      if (entry.waypoints.length === 0) {
         this._playEntryClip(entry, st.animationClip);
       }
     }
@@ -614,30 +904,46 @@ export class VillageSceneEngine {
     group.position.set(st.anchor[0], st.anchor[1], st.anchor[2]);
     group.rotation.y = st.yaw;
 
-    const ringMat = buildPastelMat(st.visual.badgeColor, 0.5);
-    const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.62, 0.08, 18), ringMat);
-    ring.position.y = 0.04;
+    const ringMat = makePastelMat(st.visual.badgeColor, 0.5);
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.56, 0.07, 18), ringMat);
+    ring.position.y = 0.035;
     group.add(ring);
 
     const avatarHolder = new THREE.Group();
     avatarHolder.add(buildProceduralChibi(st.visual.accentColor));
     group.add(avatarHolder);
 
-    const plaque = makePlaqueSprite(st.agent.name || st.agent.agent_id, '#FFF9F0', st.visual.badgeColor);
-    if (plaque) {
-      plaque.position.y = 2.15;
-      group.add(plaque);
-    }
+    // Crisp CSS2DRenderer badge: root wrapper stays untouched for CSS2DRenderer transform, inner child shifts for overlap
+    const labelRootEl = document.createElement('div');
+    labelRootEl.className = 'v25-label-root';
+    const labelInnerEl = document.createElement('div');
+    labelInnerEl.className = 'v25-label-inner';
+    labelInnerEl.dataset.state = st.villageState;
+
+    const dotEl = document.createElement('span');
+    dotEl.className = 'v25-label-dot';
+    dotEl.style.background = st.visual.badgeColor;
+
+    const textEl = document.createElement('span');
+    textEl.className = 'v25-label-text';
+    textEl.textContent = st.visual.isMaster ? 'Master' : st.visual.roleTag || st.agent.name;
+
+    labelInnerEl.append(dotEl, textEl);
+    labelRootEl.appendChild(labelInnerEl);
+
+    const labelObj = new CSS2DObject(labelRootEl);
+    labelObj.position.set(0, 2.22, 0);
+    group.add(labelObj);
 
     const beacon = makeAlertBeacon();
     beacon.position.y = 2.65;
     group.add(beacon);
 
     const hitbox = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.65, 0.65, 2.2, 10),
+      new THREE.CylinderGeometry(0.62, 0.62, 2.1, 10),
       new THREE.MeshBasicMaterial({ visible: false })
     );
-    hitbox.position.y = 1.1;
+    hitbox.position.y = 1.05;
     group.add(hitbox);
 
     group.traverse((c) => {
@@ -650,7 +956,12 @@ export class VillageSceneEngine {
       avatarHolder,
       ringMat,
       beacon,
-      targetPos: new THREE.Vector3(st.anchor[0], st.anchor[1], st.anchor[2]),
+      labelObj,
+      labelRootEl,
+      labelInnerEl,
+      dotEl,
+      finalTargetPos: new THREE.Vector3(st.anchor[0], st.anchor[1], st.anchor[2]),
+      waypoints: [],
       targetYaw: st.yaw,
       mixer: null,
       actions: new Map(),
@@ -659,7 +970,7 @@ export class VillageSceneEngine {
     };
   }
 
-  _loadKenneyModelForEntry(entry, modelUrl, initialClip) {
+  _loadKenneyModelForEntry(entry, modelUrl, scaleFactor, initialClip) {
     const loadPromise =
       this.gltfCache.get(modelUrl) ||
       new Promise((resolve, reject) => {
@@ -672,7 +983,7 @@ export class VillageSceneEngine {
       .then((gltf) => {
         if (this.disposed || !this.agentEntries.has(entry.agentId)) return;
         const cloned = SkeletonUtils.clone(gltf.scene);
-        cloned.scale.setScalar(1.35);
+        cloned.scale.setScalar(1.3 * (scaleFactor || 1.0));
         cloned.traverse((node) => {
           node.userData = { pickType: 'agent', agentId: entry.agentId };
           if (node.isMesh) {
@@ -692,7 +1003,7 @@ export class VillageSceneEngine {
         this._playEntryClip(entry, entry.stateData?.animationClip || initialClip || 'idle');
       })
       .catch(() => {
-        // Keep clean procedural chibi placeholder if GLB fails to decode offline
+        // Keep clean procedural chibi placeholder if GLB fails offline
       });
   }
 
@@ -739,26 +1050,34 @@ export class VillageSceneEngine {
       const hit = this._pickAtPointer(e);
       if (!hit) return;
       if (hit.pickType === 'mc_object') {
+        this.selectedAgentId = null;
         this.onSelectObject?.(hit.spec);
       } else if (hit.pickType === 'department') {
+        this.selectedAgentId = null;
         this.onSelectDepartment?.(hit.deptLayout);
       } else if (hit.pickType === 'agent') {
+        this.selectedAgentId = hit.agentId;
         const st = this.agentEntries.get(hit.agentId)?.stateData;
         if (st) this.onSelectAgent?.(st);
       }
     };
+
     this._onResize = () => {
       if (!this.renderer || !this.camera || !this.containerEl) return;
       const w = Math.max(320, this.containerEl.clientWidth || 800);
       const h = Math.max(280, this.containerEl.clientHeight || 520);
-      this.camera.aspect = w / h;
-      this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
+      this._updateOrthoFrustum(w, h);
     };
 
     dom.addEventListener('pointerdown', this._onPointerDown);
     dom.addEventListener('pointermove', this._onPointerMove);
     dom.addEventListener('pointerup', this._onPointerUp);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this._resizeObserver = new ResizeObserver(() => this._onResize());
+      this._resizeObserver.observe(this.containerEl);
+    }
     window.addEventListener('resize', this._onResize);
   }
 
@@ -784,6 +1103,61 @@ export class VillageSceneEngine {
     return null;
   }
 
+  _updateCutawayWallsFade(delta) {
+    if (!this.camera || !this.controls || this.cutawayWalls.length === 0) return;
+    this._tmpCamDir.subVectors(this.controls.target, this.camera.position).normalize();
+    this.wallRaycaster.set(this.camera.position, this._tmpCamDir);
+    this.wallRaycaster.far = this.camera.position.distanceTo(this.controls.target);
+
+    const hits = new Set(
+      this.wallRaycaster.intersectObjects(this.cutawayWalls, false).map((h) => h.object)
+    );
+    const lerpRate = Math.min(1, delta * 12);
+    for (const wall of this.cutawayWalls) {
+      const targetOp = hits.has(wall) ? 0.22 : 1.0;
+      if (Math.abs(wall.material.opacity - targetOp) > 0.01) {
+        wall.material.opacity += (targetOp - wall.material.opacity) * lerpRate;
+      }
+    }
+  }
+
+  _updateCssLabelsAntiOverlap() {
+    if (!this.camera || this.agentEntries.size === 0) return;
+    const isEco = this.gpuMode === 'eco';
+    const zoom = this.camera.zoom || 1;
+    const hideIdle = isEco || zoom < 0.85 || this.viewportWidth < 640;
+    const halfW = this.viewportWidth * 0.5;
+    const halfH = this.viewportHeight * 0.5;
+
+    const placed = [];
+    for (const entry of this.agentEntries.values()) {
+      const st = entry.stateData?.villageState || 'IDLE';
+      const isUrgentOrSelected =
+        st !== 'IDLE' ||
+        entry.stateData?.visual?.isMaster ||
+        entry.agentId === this.selectedAgentId;
+      if (hideIdle && !isUrgentOrSelected) {
+        entry.labelInnerEl.style.display = 'none';
+        continue;
+      }
+      entry.labelInnerEl.style.display = 'inline-flex';
+      this._tmpProjVec.setFromMatrixPosition(entry.labelObj.matrixWorld).project(this.camera);
+      const sx = (this._tmpProjVec.x + 1) * halfW;
+      const sy = (-this._tmpProjVec.y + 1) * halfH;
+
+      let offsetY = 0;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const collides = placed.some(
+          (p) => Math.abs(p.x - sx) < 104 && Math.abs(p.y - (sy - offsetY)) < 26
+        );
+        if (!collides) break;
+        offsetY += 26;
+      }
+      placed.push({ x: sx, y: sy - offsetY });
+      entry.labelInnerEl.style.transform = `translate(-50%, calc(-100% - ${offsetY}px))`;
+    }
+  }
+
   _animate = (now = 0) => {
     if (this.disposed || this.paused) return;
     this.rafId = requestAnimationFrame(this._animate);
@@ -795,47 +1169,85 @@ export class VillageSceneEngine {
     const delta = Math.min(0.1, this.clock.getDelta());
 
     if (this.camTween) {
-      this.camTween.progress = Math.min(1, this.camTween.progress + delta * 2.4);
+      this.camTween.progress = Math.min(1, this.camTween.progress + delta * 2.5);
       const t = 1 - Math.pow(1 - this.camTween.progress, 3);
       this.camera.position.lerpVectors(this.camTween.startPos, this.camTween.endPos, t);
       this.controls.target.lerpVectors(this.camTween.startTarget, this.camTween.endTarget, t);
+      if (typeof this.camTween.endZoom === 'number') {
+        this.camera.zoom = this.camTween.startZoom + (this.camTween.endZoom - this.camTween.startZoom) * t;
+        this.camera.updateProjectionMatrix();
+      }
       if (this.camTween.progress >= 1) this.camTween = null;
     }
 
+    // Clamp pan strictly within 34m x 26m HQ bounds
+    this.controls.target.x = Math.max(-17, Math.min(17, this.controls.target.x));
+    this.controls.target.z = Math.max(-13, Math.min(13, this.controls.target.z));
+    this.controls.target.y = 0;
+
+    // Update agents along corridor waypoints
     for (const entry of this.agentEntries.values()) {
       entry.mixer?.update(delta);
-      const dx = entry.targetPos.x - entry.group.position.x;
-      const dz = entry.targetPos.z - entry.group.position.z;
+      const wp = entry.waypoints[0] || entry.finalTargetPos;
+      const dx = wp.x - entry.group.position.x;
+      const dz = wp.z - entry.group.position.z;
       const horizDist = Math.hypot(dx, dz);
       const desiredYaw = Number.isFinite(entry.targetYaw) ? entry.targetYaw : 0;
 
-      if (horizDist > 0.12) {
+      if (horizDist > 0.14) {
         const step = Math.min(horizDist, delta * 3.8);
         entry.group.position.x += (dx / horizDist) * step;
         entry.group.position.z += (dz / horizDist) * step;
-        entry.group.position.y += (entry.targetPos.y - entry.group.position.y) * Math.min(1, delta * 8);
         const moveYaw = Math.atan2(dx, dz);
         const diff = Math.atan2(Math.sin(moveYaw - entry.group.rotation.y), Math.cos(moveYaw - entry.group.rotation.y));
         entry.group.rotation.y += diff * Math.min(1, delta * 10);
         this._playEntryClip(entry, 'walk');
+      } else if (entry.waypoints.length > 0) {
+        entry.group.position.copy(wp);
+        entry.waypoints.shift();
       } else {
-        entry.group.position.copy(entry.targetPos);
+        entry.group.position.copy(entry.finalTargetPos);
         const diff = Math.atan2(Math.sin(desiredYaw - entry.group.rotation.y), Math.cos(desiredYaw - entry.group.rotation.y));
         entry.group.rotation.y += diff * Math.min(1, delta * 8);
         this._playEntryClip(entry, entry.stateData?.animationClip || 'idle');
       }
+
       if (entry.beacon.visible) {
         entry.beacon.rotation.y += delta * 2.2;
       }
     }
+
     for (const item of this.mcObjectMap.values()) {
       if (item.beacon.visible) {
         item.beacon.rotation.y += delta * 2.0;
       }
     }
 
+    // Animate bounded QuadraticBezierCurve3 SSE arc packets
+    for (let i = this.activePackets.length - 1; i >= 0; i -= 1) {
+      const pkt = this.activePackets[i];
+      pkt.progress += delta * 0.9;
+      if (pkt.progress >= 1) {
+        this._disposePacket(pkt);
+        this.activePackets.splice(i, 1);
+      } else {
+        pkt.curve.getPointAt(pkt.progress, pkt.mesh.position);
+      }
+    }
+
+    // Throttle raycast wall auto-fade & CSS2D label anti-overlap to ~8-10Hz
+    if (now - this.lastWallCheckTime >= 150) {
+      this.lastWallCheckTime = now;
+      this._updateCutawayWallsFade(delta * 4);
+    }
+    if (now - this.lastLabelLayoutTime >= 110) {
+      this.lastLabelLayoutTime = now;
+      this._updateCssLabelsAntiOverlap();
+    }
+
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
+    this.labelRenderer?.render(this.scene, this.camera);
   };
 
   _clearGroup(group) {
@@ -843,6 +1255,9 @@ export class VillageSceneEngine {
       const child = group.children.pop();
       group.remove(child);
       child.traverse?.((node) => {
+        if (node.isCSS2DObject && node.element?.remove) {
+          node.element.remove();
+        }
         node.geometry?.dispose?.();
         if (Array.isArray(node.material)) {
           node.material.forEach((m) => m.dispose?.());
@@ -856,6 +1271,9 @@ export class VillageSceneEngine {
   dispose() {
     this.disposed = true;
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    this._resizeObserver?.disconnect();
+    window.removeEventListener('resize', this._onResize);
+
     if (this.renderer?.domElement) {
       const dom = this.renderer.domElement;
       dom.removeEventListener('webglcontextlost', this._onContextLost);
@@ -863,7 +1281,27 @@ export class VillageSceneEngine {
       dom.removeEventListener('pointermove', this._onPointerMove);
       dom.removeEventListener('pointerup', this._onPointerUp);
     }
-    window.removeEventListener('resize', this._onResize);
+
+    for (const entry of this.agentEntries.values()) {
+      entry.labelObj?.element?.remove();
+      if (entry.mixer) {
+        entry.mixer.stopAllAction();
+        entry.mixer.uncacheRoot(entry.group);
+      }
+    }
+    this.agentEntries.clear();
+
+    for (const pkt of this.activePackets) {
+      this._disposePacket(pkt);
+    }
+    this.activePackets = [];
+
+    for (const tex of this.createdTextures) {
+      tex.dispose?.();
+    }
+    this.createdTextures = [];
+
+    this.labelRenderer?.domElement?.remove();
     this.controls?.dispose();
     this._clearGroup(this.scene);
     this.renderer?.dispose();

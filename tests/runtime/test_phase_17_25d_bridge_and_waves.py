@@ -1,0 +1,696 @@
+"""Verification suite for Batch 0-2: Workspace isolation, Skill Bridge, R1 23-agent roster, 3-phase waves, auto-plan/meeting, DeliverableBundle, and full-bleed 2.5D UI."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import socket
+import tempfile
+import threading
+import time
+from typing import Callable
+
+from fastapi.testclient import TestClient
+from playwright.sync_api import sync_playwright
+import pytest
+import uvicorn
+
+from api.app import create_api_app
+from api.auth import LocalPolicyAuthResolver
+from api.bootstrap import ApplicationOverrides, build_application_container, shutdown_application
+from core.agents.manifest import AgentManifest
+from core.governance.models import TrustedAuthContext
+from core.orchestration.planning_models import MasterWorkPlan, PlanRoutingProposal, PlanStepSpec
+from core.runtime.container_contracts import ApplicationConfig, default_workspace_root
+from core.runtime.contracts_app import SubmitTaskCommand
+from core.runtime.pipeline import PipelineExecutionRequest
+from engines.antigravity.sessions import build_ephemeral_deny_settings
+from engines.antigravity.skill_bridge import (
+    SENSITIVE_MCP_DENY_RULES,
+    AntigravitySkillBridge,
+    load_r1_specialist_manifests,
+)
+from engines.connections import EngineConnectionRef
+from engines.contract import (
+    EngineAdapter,
+    EngineCapabilities,
+    EngineEvent,
+    EnginePlatformKind,
+    EngineRequest,
+    EngineResult,
+    EngineTelemetry,
+)
+from engines.registry import EngineRegistry
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+UI_DIST_DIR = REPO_ROOT / "ui" / "dist"
+
+
+def _op_auth() -> TrustedAuthContext:
+    return TrustedAuthContext(
+        actor_id="operator.alice",
+        actor_kind="human_operator",
+        auth_source="operator_session",
+        authenticated=True,
+        allowed_actions=["*"],
+        allowed_tools=["*"],
+    )
+
+
+def _utc(minute: int = 0, sec: int = 0) -> datetime:
+    return datetime(2026, 12, 5, 1, minute, sec, tzinfo=timezone.utc)
+
+
+class _WaveAndPlanTestAdapter(EngineAdapter):
+    """Thread-safe fake EngineAdapter verifying wave concurrency, auto-plan JSON, fallback, and cancel."""
+
+    def __init__(self, *, plan_json_text: str | None = None, slow_parallel_barrier: bool = False) -> None:
+        self.plan_json_text = plan_json_text
+        self.slow_parallel_barrier = slow_parallel_barrier
+        self.lock = threading.Lock()
+        self.active_calls = 0
+        self.max_parallel_observed = 0
+        self.prompts_seen: list[str] = []
+        self.started_event = threading.Event()
+        self.cancelled_observed = threading.Event()
+
+    @property
+    def provider_id(self) -> str:
+        return "antigravity"
+
+    @property
+    def adapter_id(self) -> str:
+        return "antigravity_cli"
+
+    @property
+    def platform_kind(self) -> EnginePlatformKind:
+        return "agent_execution_platform"
+
+    def get_capabilities(self, connection: EngineConnectionRef | None = None) -> EngineCapabilities:
+        return EngineCapabilities(
+            provider_id="antigravity",
+            adapter_id="antigravity_cli",
+            platform_kind="agent_execution_platform",
+            text_generation="SUPPORTED",
+            structured_output="SUPPORTED",
+            streaming="SUPPORTED",
+            native_tool_execution="SUPPORTED",
+            workspace_access="SUPPORTED",
+            session_continuation="SUPPORTED",
+            cancellation="SUPPORTED",
+            usage_telemetry="SUPPORTED",
+            requires_authentication=False,
+        )
+
+    def execute_cancellable(
+        self,
+        request: EngineRequest,
+        *,
+        connection: EngineConnectionRef | None = None,
+        on_event: Callable[[EngineEvent], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_cancel_controller=None,
+    ) -> EngineResult:
+        with self.lock:
+            self.prompts_seen.append(request.prompt)
+            self.active_calls += 1
+            if self.active_calls > self.max_parallel_observed:
+                self.max_parallel_observed = self.active_calls
+
+        try:
+            now = datetime.now(timezone.utc)
+            if request.metadata.get("stage") == "master_planning":
+                text = self.plan_json_text if self.plan_json_text is not None else "non-json prose fallback"
+                return EngineResult(
+                    request_id=request.request_id,
+                    provider_id="antigravity",
+                    adapter_id="antigravity_cli",
+                    connection_id="default_antigravity",
+                    platform_kind="agent_execution_platform",
+                    status="SUCCEEDED",
+                    response_text=text,
+                    started_at=now,
+                    finished_at=now,
+                    duration_ms=5,
+                    telemetry=EngineTelemetry(
+                        duration_ms=5,
+                        telemetry_status="UNAVAILABLE_FROM_PROVIDER",
+                        telemetry_source="unavailable",
+                    ),
+                )
+
+            if self.slow_parallel_barrier:
+                self.started_event.set()
+                deadline = time.monotonic() + 0.35
+                while time.monotonic() < deadline:
+                    if cancel_event is not None and cancel_event.is_set():
+                        self.cancelled_observed.set()
+                        fin = datetime.now(timezone.utc)
+                        return EngineResult(
+                            request_id=request.request_id,
+                            provider_id="antigravity",
+                            adapter_id="antigravity_cli",
+                            connection_id="default_antigravity",
+                            platform_kind="agent_execution_platform",
+                            status="CANCELLED",
+                            started_at=now,
+                            finished_at=fin,
+                            duration_ms=20,
+                            telemetry=EngineTelemetry(
+                                duration_ms=20,
+                                telemetry_status="UNAVAILABLE_FROM_PROVIDER",
+                                telemetry_source="unavailable",
+                            ),
+                        )
+                    time.sleep(0.01)
+
+            if on_event is not None:
+                on_event(
+                    EngineEvent(
+                        event_id=f"ev_{threading.get_ident()}",
+                        sequence_number=1,
+                        timestamp=datetime.now(timezone.utc),
+                        provider_id="antigravity",
+                        event_type="text_delta",
+                        source="provider",
+                        status="IN_PROGRESS",
+                        text_delta="step progress chunk",
+                    )
+                )
+
+            fin = datetime.now(timezone.utc)
+            return EngineResult(
+                request_id=request.request_id,
+                provider_id="antigravity",
+                adapter_id="antigravity_cli",
+                connection_id="default_antigravity",
+                platform_kind="agent_execution_platform",
+                status="SUCCEEDED",
+                response_text=f"Executed cleanly by {request.metadata.get('agent_id')}",
+                started_at=now,
+                finished_at=fin,
+                duration_ms=12,
+                telemetry=EngineTelemetry(
+                    duration_ms=12,
+                    telemetry_status="UNAVAILABLE_FROM_PROVIDER",
+                    telemetry_source="unavailable",
+                ),
+            )
+        finally:
+            with self.lock:
+                self.active_calls -= 1
+
+    def execute(self, request: EngineRequest, *, connection=None, on_event=None) -> EngineResult:
+        return self.execute_cancellable(request, connection=connection, on_event=on_event)
+
+
+def _make_cfg(tmp_path: Path, *, seed_r1: bool = True) -> ApplicationConfig:
+    rt = tmp_path / "runtime"
+    return ApplicationConfig(
+        db_path=rt / "ai_village.db",
+        workspace_root=tmp_path / "workspaces",
+        output_root=tmp_path / "output",
+        managed_temp_root=rt / "tmp",
+        runtime_dir=rt,
+        agents_dir=REPO_ROOT / "agents",
+        seed_r1_specialists=seed_r1,
+        enable_startup_recovery=True,
+    )
+
+
+def test_default_workspace_root_outside_repo_and_temp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Production default workspace_root sits outside REPO_ROOT and OS temp dir."""
+    monkeypatch.delenv("AI_VILLAGE_WORKSPACE_ROOT", raising=False)
+    resolved = default_workspace_root().resolve()
+    assert not resolved.is_relative_to(REPO_ROOT.resolve())
+    assert not resolved.is_relative_to(Path(tempfile.gettempdir()).resolve())
+
+
+def test_skill_bridge_slot_isolation_and_mcp_deny_gating(tmp_path: Path) -> None:
+    """AntigravitySkillBridge projects role skills without .git and gates sensitive MCPs by default."""
+    host_skills = tmp_path / "host_skills"
+    (host_skills / "deep-research").mkdir(parents=True)
+    (host_skills / "deep-research" / "SKILL.md").write_text("# Deep Research\n", encoding="utf-8")
+    (host_skills / "codebase-investigator").mkdir(parents=True)
+    (host_skills / "codebase-investigator" / "SKILL.md").write_text("# Investigator\n", encoding="utf-8")
+
+    bridge = AntigravitySkillBridge(host_skill_roots=[host_skills])
+    slot = tmp_path / "slot_marketing"
+    prep = bridge.prepare_slot_workspace(
+        slot,
+        agent_id="marketing.data_analyst",
+        department="marketing",
+    )
+    assert not (slot / ".git").exists()
+    assert (slot / ".agents" / "skills" / "deep-research" / "SKILL.md").is_file()
+    assert not (slot / ".agents" / "skills" / "codebase-investigator").exists()
+    assert "mcp(computer-control/*)" in prep.deny_rules
+    assert "mcp(canva_canva/*)" in prep.deny_rules
+
+    settings = build_ephemeral_deny_settings(
+        [tmp_path / "other_slot"],
+        deny_shell_commands=True,
+        extra_deny_rules=prep.deny_rules,
+    )
+    deny_list = settings["permissions"]["deny"]
+    assert "command(*)" in deny_list
+    for rule in SENSITIVE_MCP_DENY_RULES:
+        assert rule in deny_list
+
+    # Approving a single MCP removes only that MCP from deny rules
+    unlocked = bridge.prepare_slot_workspace(
+        slot,
+        agent_id="marketing.data_analyst",
+        department="marketing",
+        approved_mcps=["canva_canva"],
+    )
+    assert "mcp(canva_canva/*)" not in unlocked.deny_rules
+    assert "mcp(computer-control/*)" in unlocked.deny_rules
+
+
+def test_r1_23_agent_roster_seeded_without_touching_static_manifests(tmp_path: Path) -> None:
+    """Bootstrap seeds 13 R1 specialists alongside 10 static agent.yaml -> 23 total active agents."""
+    raw_specialists = load_r1_specialist_manifests()
+    assert len(raw_specialists) == 13
+    for item in raw_specialists:
+        parsed = AgentManifest.model_validate(item)
+        assert parsed.tools.allowed == []
+        assert parsed.skills.allowed == []
+
+    static_yamls = [p for p in (REPO_ROOT / "agents").rglob("agent.yaml") if "departments" not in p.parts]
+    assert len(static_yamls) == 10
+
+    container = build_application_container(_make_cfg(tmp_path, seed_r1=True), now=_utc())
+    try:
+        all_agents = container.agent_registry.list_agents(include_disabled=True)
+        assert len(all_agents) == 23
+        by_dept: dict[str, int] = {}
+        for rec in all_agents:
+            if rec.manifest.system_role == "worker":
+                by_dept[rec.manifest.department] = by_dept.get(rec.manifest.department, 0) + 1
+        assert len(by_dept) == 9
+        assert all(cnt >= 2 for cnt in by_dept.values())
+    finally:
+        shutdown_application(container)
+
+
+def test_topological_layers_groups_parallel_waves() -> None:
+    """MasterWorkPlan.topological_layers groups independent roots together before dependent steps."""
+    plan = MasterWorkPlan(
+        task_id="task_wave01",
+        goal_summary="Parallel fan-out then synthesis",
+        steps=[
+            PlanStepSpec(
+                step_id="step_01_research",
+                order=0,
+                title="Research branch",
+                description="Branch A",
+                required_capabilities=["research_synthesis"],
+                expected_outputs=["workspace/task_wave01/outputs/a.md"],
+                acceptance_criteria=["a.md exists"],
+            ),
+            PlanStepSpec(
+                step_id="step_02_design",
+                order=1,
+                title="Design branch",
+                description="Branch B",
+                required_capabilities=["ui_design"],
+                expected_outputs=["workspace/task_wave01/outputs/b.md"],
+                acceptance_criteria=["b.md exists"],
+            ),
+            PlanStepSpec(
+                step_id="step_03_merge",
+                order=2,
+                title="Merge step",
+                description="Combine A and B",
+                depends_on=["step_01_research", "step_02_design"],
+                required_capabilities=["qa_verification"],
+                expected_outputs=["workspace/task_wave01/outputs/final.md"],
+                acceptance_criteria=["final.md exists"],
+            ),
+        ],
+        acceptance_criteria=["All outputs verified"],
+        routing_proposal=PlanRoutingProposal(
+            engine_id="antigravity",
+            provider_id="antigravity",
+            routing_reason="Wave test",
+        ),
+        created_at=_utc(),
+    )
+    layers = plan.topological_layers()
+    assert [[s.step_id for s in layer] for layer in layers] == [
+        ["step_01_research", "step_02_design"],
+        ["step_03_merge"],
+    ]
+
+
+def test_wave_parallel_auto_plan_auto_meeting_and_deliverable_bundle(tmp_path: Path) -> None:
+    """Verify auto_plan multi-agent wave execution, concurrent thread execution, auto-meeting, and DeliverableBundle HTTP."""
+    plan_json = json.dumps(
+        {
+            "status": "VALIDATED",
+            "goal_summary": "Research data and craft copy then verify QA",
+            "assumptions": ["Local workspace isolation"],
+            "missing_information": [],
+            "steps": [
+                {
+                    "step_id": "step_research",
+                    "order": 0,
+                    "title": "Market & Data Brief",
+                    "description": "Synthesize data points inside task workspace.",
+                    "depends_on": [],
+                    "required_capabilities": ["data_analysis"],
+                    "input_formats": ["text"],
+                    "output_formats": ["workspace_file_artifact"],
+                    "expected_inputs": [],
+                    "expected_outputs": ["workspace/{task_id}/outputs/research.md"],
+                    "allowed_read_paths": [],
+                    "allowed_write_paths": ["workspace/{task_id}/outputs/research.md"],
+                    "required_tools": [],
+                    "acceptance_criteria": ["research.md non-empty"],
+                    "proposed_agent_ids": ["marketing.data_analyst"],
+                    "requires_human_approval": False,
+                },
+                {
+                    "step_id": "step_copy",
+                    "order": 1,
+                    "title": "UI Spec & Copy",
+                    "description": "Draft UI layout and copy inside task workspace.",
+                    "depends_on": [],
+                    "required_capabilities": ["ui_design"],
+                    "input_formats": ["text"],
+                    "output_formats": ["workspace_file_artifact"],
+                    "expected_inputs": [],
+                    "expected_outputs": ["workspace/{task_id}/outputs/design.md"],
+                    "allowed_read_paths": [],
+                    "allowed_write_paths": ["workspace/{task_id}/outputs/design.md"],
+                    "required_tools": [],
+                    "acceptance_criteria": ["design.md non-empty"],
+                    "proposed_agent_ids": ["service.ui_designer"],
+                    "requires_human_approval": False,
+                },
+                {
+                    "step_id": "step_qa",
+                    "order": 2,
+                    "title": "Security & Quality Review",
+                    "description": "Verify combined research and design deliverables.",
+                    "depends_on": ["step_research", "step_copy"],
+                    "required_capabilities": ["security_audit"],
+                    "input_formats": ["text"],
+                    "output_formats": ["workspace_file_artifact"],
+                    "expected_inputs": [],
+                    "expected_outputs": ["workspace/{task_id}/outputs/final.md"],
+                    "allowed_read_paths": [
+                        "workspace/{task_id}/outputs/research.md",
+                        "workspace/{task_id}/outputs/design.md",
+                    ],
+                    "allowed_write_paths": ["workspace/{task_id}/outputs/final.md"],
+                    "required_tools": [],
+                    "acceptance_criteria": ["final.md verified"],
+                    "proposed_agent_ids": ["qa.security_auditor"],
+                    "requires_human_approval": False,
+                },
+            ],
+            "acceptance_criteria": ["All 3 artifacts delivered and verified"],
+            "routing_proposal": {
+                "engine_id": "antigravity",
+                "provider_id": "antigravity",
+                "data_residency_policy": "cloud_allowed",
+                "routing_reason": "Multi-department wave routing",
+            },
+        }
+    )
+
+    adapter = _WaveAndPlanTestAdapter(plan_json_text=plan_json, slow_parallel_barrier=True)
+    reg = EngineRegistry()
+    reg.register_adapter(adapter, set_default_for_provider=True)
+
+    container = build_application_container(
+        _make_cfg(tmp_path, seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg),
+        now=_utc(),
+    )
+    app = create_api_app(
+        container,
+        auth_resolver=LocalPolicyAuthResolver(api_token=None, actor_id="operator.alice"),
+        owns_container=False,
+    )
+    try:
+        res = container.coordinator.execute_pipeline(
+            PipelineExecutionRequest(
+                prompt="Analyze market metrics, draft UI layout, and verify deliverables cleanly",
+                title="Auto Wave & Meeting Task",
+                auto_plan=True,
+                auto_meeting=True,
+                auth_context=_op_auth(),
+                timestamp=_utc(1),
+            )
+        )
+        assert res.task_status == "COMPLETED", f"failed code={res.error_code} msg={res.error_message} steps={res.step_results}"
+        assert res.qa_status == "VERIFIED_PASS"
+        assert len(res.artifact_ids) == 3
+        assert adapter.max_parallel_observed >= 2, "Wave 1 (research + copy) must run concurrently"
+
+        meetings = container.store.collaboration.list_meetings(task_id=res.task_id)
+        assert len(meetings) == 1
+        decisions = container.store.collaboration.list_decisions(meeting_id=meetings[0].meeting.meeting_id)
+        assert len(decisions) == 1
+        assert "3 step(s)" in decisions[0].decision_summary
+
+        client = TestClient(app)
+        bundle_resp = client.get(f"/api/v1/tasks/{res.task_id}/deliverables")
+        assert bundle_resp.status_code == 200, bundle_resp.text
+        bundle = bundle_resp.json()
+        assert bundle["task_id"] == res.task_id
+        assert bundle["qa_status"] == "VERIFIED_PASS"
+        assert len(bundle["artifacts"]) == 3
+        assert bundle["meeting_decision_summary"]
+        assert bundle["artifacts"][0]["download_url"].startswith("/api/v1/artifacts/")
+
+        # Also verify fallback to deterministic_planner when auto_plan returns non-JSON prose
+        fallback_adapter = _WaveAndPlanTestAdapter(plan_json_text="Sorry, plain prose response")
+        reg2 = EngineRegistry()
+        reg2.register_adapter(fallback_adapter, set_default_for_provider=True)
+        c2 = build_application_container(
+            _make_cfg(tmp_path / "fallback", seed_r1=True),
+            overrides=ApplicationOverrides(engine_registry=reg2),
+            now=_utc(2),
+        )
+        try:
+            fb_res = c2.coordinator.execute_pipeline(
+                PipelineExecutionRequest(
+                    prompt="Produce single fallback brief cleanly without stalling",
+                    title="Auto Fallback Task",
+                    auto_plan=True,
+                    auth_context=_op_auth(),
+                    timestamp=_utc(3),
+                )
+            )
+            assert fb_res.task_status == "COMPLETED"
+            assert len(fb_res.artifact_ids) >= 1
+        finally:
+            shutdown_application(c2)
+    finally:
+        shutdown_application(container)
+
+
+def test_wave_parallel_cancel_interrupt_terminates_active_handles(tmp_path: Path) -> None:
+    """CANCEL interrupt terminates all concurrently running handles in a wave cleanly."""
+    from core.runtime.contracts_app import RequestInterruptCommand
+
+    plan_json = json.dumps(
+        {
+            "status": "VALIDATED",
+            "goal_summary": "Two parallel steps cancelled mid-flight",
+            "assumptions": [],
+            "missing_information": [],
+            "steps": [
+                {
+                    "step_id": "step_p1",
+                    "order": 0,
+                    "title": "Parallel 1",
+                    "description": "Branch 1",
+                    "depends_on": [],
+                    "required_capabilities": ["data_analysis"],
+                    "input_formats": ["text"],
+                    "output_formats": ["workspace_file_artifact"],
+                    "expected_inputs": [],
+                    "expected_outputs": ["workspace/{task_id}/outputs/p1.md"],
+                    "allowed_read_paths": [],
+                    "allowed_write_paths": ["workspace/{task_id}/outputs/p1.md"],
+                    "required_tools": [],
+                    "acceptance_criteria": ["p1.md exists"],
+                    "proposed_agent_ids": ["marketing.data_analyst"],
+                    "requires_human_approval": False,
+                },
+                {
+                    "step_id": "step_p2",
+                    "order": 1,
+                    "title": "Parallel 2",
+                    "description": "Branch 2",
+                    "depends_on": [],
+                    "required_capabilities": ["ui_design"],
+                    "input_formats": ["text"],
+                    "output_formats": ["workspace_file_artifact"],
+                    "expected_inputs": [],
+                    "expected_outputs": ["workspace/{task_id}/outputs/p2.md"],
+                    "allowed_read_paths": [],
+                    "allowed_write_paths": ["workspace/{task_id}/outputs/p2.md"],
+                    "required_tools": [],
+                    "acceptance_criteria": ["p2.md exists"],
+                    "proposed_agent_ids": ["service.ui_designer"],
+                    "requires_human_approval": False,
+                },
+            ],
+            "acceptance_criteria": ["Wave cancelled cleanly"],
+            "routing_proposal": {"engine_id": "antigravity", "provider_id": "antigravity", "routing_reason": "Cancel test"},
+        }
+    )
+
+    adapter = _WaveAndPlanTestAdapter(plan_json_text=plan_json, slow_parallel_barrier=True)
+    reg = EngineRegistry()
+    reg.register_adapter(adapter, set_default_for_provider=True)
+    container = build_application_container(
+        _make_cfg(tmp_path, seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg),
+        now=_utc(),
+    )
+    try:
+        sub = container.command_service.submit_task(
+            SubmitTaskCommand(prompt="Run two slow branches", auth_context=_op_auth(), timestamp=_utc(4))
+        )
+        out_holder: list[Any] = []
+
+        def _run_bg() -> None:
+            res = container.coordinator.execute_pipeline(
+                PipelineExecutionRequest(
+                    task_id=sub.task_id,
+                    prompt="Run two slow branches",
+                    auto_plan=True,
+                    auth_context=_op_auth(),
+                    timestamp=_utc(4, 1),
+                )
+            )
+            out_holder.append(res)
+
+        worker_thread = threading.Thread(target=_run_bg, daemon=True)
+        worker_thread.start()
+        assert adapter.started_event.wait(timeout=5.0), "Parallel wave did not enter engine adapter"
+
+        cancel_res = container.command_service.request_interrupt(
+            RequestInterruptCommand(
+                action="CANCEL",
+                task_id=sub.task_id,
+                reason="Test wave cancel",
+                auth_context=_op_auth(),
+                timestamp=_utc(4, 5),
+            )
+        )
+        assert cancel_res.cancel_confirmed is True
+        worker_thread.join(timeout=10.0)
+        assert not worker_thread.is_alive()
+        assert adapter.cancelled_observed.is_set()
+        assert out_holder and out_holder[0].task_status == "CANCELLED"
+    finally:
+        shutdown_application(container)
+
+
+def test_full_bleed_25d_default_route_desktop_and_mobile_layout(tmp_path: Path) -> None:
+    """Verify empty hash defaults to full-bleed #/village with 360x780 & 1440x900 zero overflow."""
+    adapter = _WaveAndPlanTestAdapter(plan_json_text="plain text")
+    reg = EngineRegistry()
+    reg.register_adapter(adapter, set_default_for_provider=True)
+    container = build_application_container(
+        _make_cfg(tmp_path, seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg),
+        now=_utc(),
+    )
+    app = create_api_app(
+        container,
+        auth_resolver=LocalPolicyAuthResolver(api_token=None, actor_id="operator.alice"),
+        static_ui_dir=UI_DIST_DIR,
+        owns_container=False,
+    )
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    th = threading.Thread(target=srv.run, daemon=True)
+    th.start()
+    base_url = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        try:
+            import urllib.request
+
+            with urllib.request.urlopen(f"{base_url}/api/v1/health", timeout=1.0) as r:
+                if r.status == 200:
+                    break
+        except Exception:
+            time.sleep(0.1)
+
+    page_errors: list[str] = []
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = ctx.new_page()
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            # Empty root path defaults cleanly to full-bleed #/village
+            page.goto(f"{base_url}/", wait_until="domcontentloaded")
+            page.locator("[data-component-id='mc.village_3d']").wait_for(timeout=15000)
+            assert "#/village" in page.url
+            assert page.locator(".mc-sidebar").count() == 0
+            assert page.locator(".mc-topbar").count() == 0
+            page.get_by_text("Nhân sự: 0 / 23").wait_for(timeout=10000)
+
+            overflow_desktop = page.evaluate(
+                "() => document.documentElement.scrollWidth > window.innerWidth"
+            )
+            assert overflow_desktop is False
+
+            # Mobile 360x780 responsive HUD + Bottom Sheet drawer without overflow
+            page.set_viewport_size({"width": 360, "height": 780})
+            page.get_by_test_id("toggle-catalog-drawer").click()
+            page.locator("[data-village-object='mc.master_desk']").wait_for(timeout=10000)
+            overflow_mobile = page.evaluate(
+                "() => document.documentElement.scrollWidth > window.innerWidth"
+            )
+            assert overflow_mobile is False
+            assert page.evaluate("() => window.localStorage.length") == 0
+            assert page.evaluate("() => window.sessionStorage.length") == 0
+            assert not page_errors, f"Uncaught errors: {page_errors}"
+
+            ctx.close()
+            browser.close()
+    finally:
+        srv.should_exit = True
+        th.join(timeout=5.0)
+        shutdown_application(container)
+
+
+@pytest.mark.skipif(
+    os.getenv("AI_VILLAGE_RUN_LIVE") != "1",
+    reason="Live agy.exe CLI check is opt-in via AI_VILLAGE_RUN_LIVE=1.",
+)
+def test_agy_mcp_deny_settings_live(tmp_path: Path) -> None:
+    """Opt-in live check confirming Antigravity CLI accepts MCP deny settings."""
+    from engines.antigravity.adapter import AntigravityAdapter
+    from engines.antigravity.models import AntigravityStreamRequest
+
+    slot = tmp_path / "live_slot"
+    bridge = AntigravitySkillBridge()
+    prep = bridge.prepare_slot_workspace(slot, agent_id="it.artifact_worker", department="it")
+    adapter = AntigravityAdapter()
+    req = AntigravityStreamRequest(
+        prompt="Respond with ONLY the single word OK.",
+        workspace_path=str(slot),
+        timeout_seconds=60,
+        deny_shell_commands=True,
+        extra_deny_rules=prep.deny_rules,
+    )
+    res = adapter.stream_task(req)
+    assert res.status == "SUCCEEDED"

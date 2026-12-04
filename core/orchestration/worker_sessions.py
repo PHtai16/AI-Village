@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from fnmatch import fnmatch
 import inspect
@@ -262,6 +263,30 @@ def _map_engine_telemetry(result: EngineResult) -> RunTelemetryRef:
         telemetry_status=tel.telemetry_status,
         telemetry_source=tel.telemetry_source,
     )
+
+
+@dataclass(slots=True)
+class PreparedWorkerStep:
+    """In-memory context produced on main thread before invoking an EngineAdapter."""
+
+    request: WorkerExecutionRequest
+    stored: StoredWorkerSession
+    preflight: WorkerExecutionPreFlight
+    engine_request: EngineRequest
+    invocation_id: str
+    execution_handle: OwnedExecutionHandle | None
+    recorded_event_ids: list[EventId]
+    last_event_ts: datetime
+
+
+@dataclass(slots=True)
+class PureEngineExecutionResult:
+    """Thread-safe result and buffered events returned by pure Engine execution phase."""
+
+    engine_result: EngineResult | None
+    buffered_events: list[EngineEvent] = field(default_factory=list)
+    exec_error_code: str | None = None
+    exec_error_msg: str | None = None
 
 
 class WorkerSessionLifecycleService:
@@ -1578,6 +1603,7 @@ class WorkerSessionLifecycleService:
                 "session_id": stored.session.session_id,
                 "agent_id": stored.binding.agent_id,
                 "step_id": stored.binding.step_id,
+                "department": manifest.department,
                 "pinned_manifest_revision": stored.binding.pinned_manifest_revision,
                 "private_context_namespace": stored.binding.private_context_namespace,
                 "correlation_id": stored.binding.correlation_id,
@@ -1618,15 +1644,15 @@ class WorkerSessionLifecycleService:
             packages.append(rec.context_package)
         return packages
 
-    def execute_worker_step(
+    def prepare_worker_step(
         self,
         request: WorkerExecutionRequest,
         *,
         execution_handle: OwnedExecutionHandle | None = None,
         handoff_packages: Sequence[HandoffContextPackage] = (),
         raise_on_block: bool = False,
-    ) -> WorkerExecutionOutcome:
-        """Execute one isolated, manifest-pinned Worker step through EngineRegistry and persist facts."""
+    ) -> PreparedWorkerStep | WorkerExecutionOutcome:
+        """Phase 1 (Main Thread): Preflight, session init, handle registration, and ACTIVE transition."""
         preflight = self.run_execution_preflight(request)
         if preflight.idempotent_replay_session_id is not None and preflight.allowed:
             replayed = self._worker_sessions.get_stored_session(preflight.idempotent_replay_session_id)
@@ -1692,7 +1718,6 @@ class WorkerSessionLifecycleService:
             )
 
         session_id = stored.session.session_id
-        session_lock = self._get_session_lock(session_id)
         recorded_event_ids: list[EventId] = (
             [stored.binding.last_audit_event_id] if stored.binding.last_audit_event_id else []
         )
@@ -1726,7 +1751,6 @@ class WorkerSessionLifecycleService:
         invocation_id = f"inv-{uuid.uuid4().hex[:12]}"
         extra_start_events: list[Event] = []
 
-        # Register observable live execution handle if supplied
         if execution_handle is not None:
             with self._lock:
                 self._live_handles[session_id] = execution_handle
@@ -1826,51 +1850,90 @@ class WorkerSessionLifecycleService:
                     if getattr(exc, "error_code", None) in {"STALE_STATE", "STALE_STATE_UPDATE"} and attempt < 2:
                         continue
                     raise
+
         for ev in extra_start_events:
             recorded_event_ids.append(ev.event_id)
         if stored.binding.last_audit_event_id:
             recorded_event_ids.append(stored.binding.last_audit_event_id)
 
-        last_event_ts = stored.session.started_at or request.timestamp
+        return PreparedWorkerStep(
+            request=request,
+            stored=stored,
+            preflight=preflight,
+            engine_request=engine_request,
+            invocation_id=invocation_id,
+            execution_handle=execution_handle,
+            recorded_event_ids=recorded_event_ids,
+            last_event_ts=stored.session.started_at or request.timestamp,
+        )
 
-        def _on_engine_event(eng_ev: EngineEvent) -> None:
-            nonlocal last_event_ts
-            latest_session = self._worker_sessions.get_stored_session(session_id)
-            if latest_session is None or latest_session.session.status in TERMINAL_SESSION_STATUSES:
-                logger.warning("Ignoring late EngineEvent for terminal/missing session %s", session_id)
-                return
-            ev_ts = _monotonic_ts(eng_ev.timestamp, last_event_ts)
-            last_event_ts = ev_ts
-            payload: dict[str, Any] = {
-                "engine_event_type": eng_ev.event_type,
-                "engine_status": eng_ev.status,
-                "sequence_number": eng_ev.sequence_number,
-                "invocation_id": invocation_id,
-                "step_id": request.step_id,
-                "text_delta": eng_ev.text_delta,
-                "tool_name": eng_ev.tool_name,
-                "tool_call_id": eng_ev.tool_call_id,
-                **eng_ev.redacted_payload,
-            }
-            if ev_ts != eng_ev.timestamp:
-                payload["adapter_timestamp"] = eng_ev.timestamp.isoformat()
-            journal_ev = Event(
+    def _build_forwarded_engine_event(
+        self,
+        prepared: PreparedWorkerStep,
+        eng_ev: EngineEvent,
+        last_event_ts: datetime,
+    ) -> tuple[Event, datetime]:
+        ev_ts = _monotonic_ts(eng_ev.timestamp, last_event_ts)
+        payload: dict[str, Any] = {
+            "engine_event_type": eng_ev.event_type,
+            "engine_status": eng_ev.status,
+            "sequence_number": eng_ev.sequence_number,
+            "invocation_id": prepared.invocation_id,
+            "step_id": prepared.request.step_id,
+            "text_delta": eng_ev.text_delta,
+            "tool_name": eng_ev.tool_name,
+            "tool_call_id": eng_ev.tool_call_id,
+            **eng_ev.redacted_payload,
+        }
+        if ev_ts != eng_ev.timestamp:
+            payload["adapter_timestamp"] = eng_ev.timestamp.isoformat()
+        binding = prepared.stored.binding
+        return (
+            Event(
                 event_id=new_event_id(),
                 timestamp=ev_ts,
                 event_type="engine.event_forwarded",
                 source="provider" if eng_ev.source == "provider" else "engine_adapter",
-                task_id=stored.binding.task_id,
-                run_id=stored.binding.run_id,
-                session_id=session_id,
-                actor_id=stored.binding.agent_id,
-                provider_id=stored.binding.provider_id,
-                connection_id=stored.binding.connection_id,
-                model_id=stored.binding.model_id,
-                correlation_id=stored.binding.correlation_id,
+                task_id=binding.task_id,
+                run_id=binding.run_id,
+                session_id=prepared.stored.session.session_id,
+                actor_id=binding.agent_id,
+                provider_id=binding.provider_id,
+                connection_id=binding.connection_id,
+                model_id=binding.model_id,
+                correlation_id=binding.correlation_id,
                 redacted_payload=sanitize_event_payload(payload),
-            )
+            ),
+            ev_ts,
+        )
+
+    def invoke_worker_engine(
+        self,
+        prepared: PreparedWorkerStep,
+        *,
+        buffer_events: bool = True,
+    ) -> PureEngineExecutionResult:
+        """Phase 2: Execute EngineAdapter without touching SQLite when ``buffer_events=True``."""
+        session_id = prepared.stored.session.session_id
+        execution_handle = prepared.execution_handle
+        last_event_ts = prepared.last_event_ts
+        buffered_events: list[EngineEvent] = []
+        buffered_lock = threading.Lock()
+
+        def _on_engine_event(eng_ev: EngineEvent) -> None:
+            nonlocal last_event_ts
+            if buffer_events:
+                with buffered_lock:
+                    buffered_events.append(eng_ev)
+                return
+            latest_session = self._worker_sessions.get_stored_session(session_id)
+            if latest_session is None or latest_session.session.status in TERMINAL_SESSION_STATUSES:
+                logger.warning("Ignoring late EngineEvent for terminal/missing session %s", session_id)
+                return
+            journal_ev, next_ts = self._build_forwarded_engine_event(prepared, eng_ev, last_event_ts)
+            last_event_ts = next_ts
             appended = self._worker_sessions.append_events_atomic([journal_ev])
-            recorded_event_ids.extend(appended)
+            prepared.recorded_event_ids.extend(appended)
 
         engine_result: EngineResult | None = None
         exec_error_code: str | None = None
@@ -1903,13 +1966,13 @@ class WorkerSessionLifecycleService:
             exec_params = inspect.signature(self._engines.execute).parameters
             if "cancel_event" in exec_params and "on_cancel_controller" in exec_params:
                 raw_result = self._engines.execute(
-                    engine_request,
+                    prepared.engine_request,
                     on_event=_on_engine_event,
                     cancel_event=cancel_ev,
                     on_cancel_controller=_on_cancel_controller if callable(bind_cb) else None,
                 )
             else:
-                raw_result = self._engines.execute(engine_request, on_event=_on_engine_event)
+                raw_result = self._engines.execute(prepared.engine_request, on_event=_on_engine_event)
             if raw_result is None or not isinstance(raw_result, EngineResult):
                 exec_error_code = "ENGINE_MISSING_RESULT"
                 exec_error_msg = "EngineAdapter returned empty or invalid EngineResult."
@@ -1928,10 +1991,42 @@ class WorkerSessionLifecycleService:
                 with self._lock:
                     self._live_handles.pop(session_id, None)
 
-        # Serialize terminal state persistence against concurrent cancellation requests
+        prepared.last_event_ts = last_event_ts
+        return PureEngineExecutionResult(
+            engine_result=engine_result,
+            buffered_events=buffered_events,
+            exec_error_code=exec_error_code,
+            exec_error_msg=exec_error_msg,
+        )
+
+    def finalize_worker_step(
+        self,
+        prepared: PreparedWorkerStep,
+        raw_exec: PureEngineExecutionResult,
+    ) -> WorkerExecutionOutcome:
+        """Phase 3 (Main Thread): Flush buffered events and persist terminal session/Run state."""
+        session_id = prepared.stored.session.session_id
+        request = prepared.request
+        preflight = prepared.preflight
+        recorded_event_ids = prepared.recorded_event_ids
+        last_event_ts = prepared.last_event_ts
+        engine_result = raw_exec.engine_result
+        exec_error_code = raw_exec.exec_error_code
+        exec_error_msg = raw_exec.exec_error_msg
+
+        session_lock = self._get_session_lock(session_id)
         with session_lock:
             current_stored = self._worker_sessions.get_stored_session(session_id)
             assert current_stored is not None
+
+            if raw_exec.buffered_events and current_stored.session.status not in TERMINAL_SESSION_STATUSES:
+                flushed_events: list[Event] = []
+                for eng_ev in raw_exec.buffered_events:
+                    journal_ev, last_event_ts = self._build_forwarded_engine_event(prepared, eng_ev, last_event_ts)
+                    flushed_events.append(journal_ev)
+                if flushed_events:
+                    recorded_event_ids.extend(self._worker_sessions.append_events_atomic(flushed_events))
+
             if current_stored.session.status in TERMINAL_SESSION_STATUSES:
                 # Session already reached terminal state (e.g. concurrent cancel confirmed); never overwrite!
                 late_ts = _monotonic_ts(datetime.now(timezone.utc), last_event_ts)
@@ -2134,6 +2229,26 @@ class WorkerSessionLifecycleService:
                 error_code=end_err_code,
                 error_message=end_err_msg,
             )
+
+    def execute_worker_step(
+        self,
+        request: WorkerExecutionRequest,
+        *,
+        execution_handle: OwnedExecutionHandle | None = None,
+        handoff_packages: Sequence[HandoffContextPackage] = (),
+        raise_on_block: bool = False,
+    ) -> WorkerExecutionOutcome:
+        """Execute one isolated, manifest-pinned Worker step through EngineRegistry and persist facts."""
+        prepared_or_outcome = self.prepare_worker_step(
+            request,
+            execution_handle=execution_handle,
+            handoff_packages=handoff_packages,
+            raise_on_block=raise_on_block,
+        )
+        if isinstance(prepared_or_outcome, WorkerExecutionOutcome):
+            return prepared_or_outcome
+        raw_exec = self.invoke_worker_engine(prepared_or_outcome, buffer_events=False)
+        return self.finalize_worker_step(prepared_or_outcome, raw_exec)
 
     def terminate_session(
         self,

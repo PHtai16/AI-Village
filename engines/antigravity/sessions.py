@@ -97,12 +97,14 @@ def build_ephemeral_deny_settings(
     denied_paths: Sequence[Path],
     *,
     deny_shell_commands: bool = True,
+    extra_deny_rules: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Build an ephemeral ``agy --settings`` JSON object blocking sibling paths and shells.
+    """Build an ephemeral ``agy --settings`` JSON object blocking sibling paths, shells, and gated MCPs.
 
     Args:
         denied_paths: Host files or directories to block from ``read_file`` and ``write_file``.
         deny_shell_commands: When True, adds ``command(*)`` to the deny list.
+        extra_deny_rules: Explicit Antigravity permission rules such as ``mcp(computer-control/*)``.
 
     Returns:
         Dictionary matching ``permissions.deny`` configuration schema.
@@ -118,7 +120,14 @@ def build_ephemeral_deny_settings(
                 rules.append(rule)
 
     if deny_shell_commands and "command(*)" not in seen:
+        seen.add("command(*)")
         rules.append("command(*)")
+
+    for raw_rule in extra_deny_rules:
+        cleaned = raw_rule.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            rules.append(cleaned)
 
     return {"permissions": {"deny": rules}}
 

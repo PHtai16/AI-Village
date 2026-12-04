@@ -20,6 +20,8 @@ from core.runtime.contracts_app import (
     ApprovalItemDTO,
     ArtifactDetailDTO,
     ChecklistItemDTO,
+    DeliverableBundleDTO,
+    DeliverableItemDTO,
     DepartmentSummaryDTO,
     EngineStatusItemDTO,
     GetArtifactQuery,
@@ -100,6 +102,7 @@ class ApplicationCommandService:
                     idempotency_key=command.idempotency_key,
                     idempotency_scope=command.idempotency_scope,
                     correlation_id=command.correlation_id,
+                    auto_plan=command.auto_plan,
                     auth_context=command.auth_context,
                     timestamp=command.timestamp,
                 )
@@ -1581,6 +1584,59 @@ class ApplicationReadService:
             recent_timeline=recent_timeline[-15:],
             resource_snapshot=res_snap,
             action_required_preview=inbox_items[:8],
+        )
+
+    def get_task_deliverables(self, auth_context: Any, task_id: str) -> DeliverableBundleDTO:
+        """Assemble consolidated DeliverableBundle from Vault artifacts, Meeting decisions, and QA status."""
+        self._authorize_read(auth_context, "task.read", f"task:{task_id}:deliverables", task_id=task_id)
+        task = self._tasks.get_task(task_id)
+        if task is None:
+            raise KeyError(f"Task '{task_id}' not found.")
+
+        now_ts = datetime.now(timezone.utc)
+        artifacts = self._artifact_vault.list_artifacts(
+            auth_context=auth_context,
+            task_id=task_id,
+            timestamp=now_ts,
+        )
+        items = [
+            DeliverableItemDTO(
+                artifact_id=a.artifact_id,
+                logical_key=a.logical_key,
+                relative_path=a.relative_path,
+                owner_agent_id=a.owner_agent_id,
+                verification_status=a.verification_status,
+                sha256=a.blob_sha256,
+                byte_size=a.size_bytes,
+                content_type=a.content_type,
+                download_url=f"/api/v1/artifacts/{a.artifact_id}/content",
+            )
+            for a in artifacts
+        ]
+
+        qa_res = self.get_qa_result(GetQaResultQuery(task_id=task_id, auth_context=auth_context))
+        decision_summary: str | None = None
+        if self._collaboration_repo is not None:
+            meetings = self._collaboration_repo.list_meetings(task_id=task_id)
+            for mtg in reversed(meetings):
+                decisions = self._collaboration_repo.list_decisions(meeting_id=mtg.meeting.meeting_id)
+                if decisions:
+                    decision_summary = redact_secrets(decisions[-1].decision_summary)
+                    break
+
+        delivery_summary: str | None = None
+        if items:
+            delivery_summary = f"{len(items)} tệp kết quả đã lưu trong Vault ({qa_res.overall_verdict})."
+
+        return DeliverableBundleDTO(
+            task_id=task.task_id,
+            task_title=redact_secrets(task.title),
+            task_status=task.status,
+            summary=delivery_summary,
+            meeting_decision_summary=decision_summary,
+            qa_status=qa_res.overall_verdict,
+            artifacts=items,
+            generated_at=now_ts,
         )
 
 

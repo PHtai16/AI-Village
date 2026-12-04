@@ -208,6 +208,7 @@ class AntigravityStreamRequest(BaseModel):
     conversation_id: str | None = None
     denied_read_write_paths: list[str] = Field(default_factory=list)
     deny_shell_commands: bool = False
+    extra_deny_rules: list[str] = Field(default_factory=list)
     max_payload_chars: int = Field(default=512, ge=64, le=4096)
     max_line_bytes: int = Field(default=262144, ge=1024, le=4194304)
 

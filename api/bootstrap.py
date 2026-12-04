@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from core.agents.loader import load_agent_manifest_file, load_department_manifests
+from core.agents.manifest import AgentManifest
 from core.agents.registry import AgentRegistryService
 from core.departments.interrupts import InterruptRoutingService
 from core.departments.process import ProcessDepartmentService
@@ -38,6 +39,7 @@ from core.skills.service import SkillLifecycleService
 from core.tasks.lifecycle import WorkflowLifecycleController
 from core.tools.registry import ToolRegistry
 from core.tools.runtime import ToolRuntime
+from engines.antigravity.skill_bridge import load_r1_specialist_manifests
 from engines.connections import CredentialResolver, EngineConnectionRef, EnvCredentialResolver
 from engines.contract import EngineAdapter
 from engines.provider_manager import ProviderManagementService
@@ -303,6 +305,19 @@ def build_application_container(
                     source_path=manifest_path.relative_to(config.agents_dir).as_posix(),
                 )
 
+    if config.seed_r1_specialists and config.agents_dir is not None and config.agents_dir.exists():
+        for raw_manifest in load_r1_specialist_manifests():
+            r1_manifest = AgentManifest.model_validate(raw_manifest)
+            if agent_registry.get_agent(r1_manifest.id) is None:
+                agent_registry.register_agent(
+                    r1_manifest,
+                    auth_context=boot_ctx,
+                    timestamp=boot_ts,
+                    initial_status="ACTIVE",
+                    source_path=None,
+                    correlation_id="boot-r1-specialists",
+                )
+
     scheduler_service = ExecutionSchedulerService(
         permission_manager=permission_manager,
         scheduler_repository=store.scheduler,
@@ -490,6 +505,7 @@ def build_application_container(
         team_builder=team_builder,
         worker_sessions=worker_sessions,
         handoff_service=handoff_service,
+        meeting_coordinator=meeting_coordinator,
         collaboration_delivery=collaboration_delivery,
         scheduler_service=scheduler_service,
         resources_service=resources_service,

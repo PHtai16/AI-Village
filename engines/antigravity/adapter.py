@@ -1037,7 +1037,11 @@ class AntigravityAdapter:
                 ),
             )
 
-        requires_settings = bool(request.denied_read_write_paths or request.deny_shell_commands)
+        requires_settings = bool(
+            request.denied_read_write_paths
+            or request.deny_shell_commands
+            or request.extra_deny_rules
+        )
         if requires_settings and not caps.supports_settings_flag:
             return self._stream_preflight_failure(
                 status="BLOCKED",
@@ -1074,6 +1078,7 @@ class AntigravityAdapter:
             settings_payload = build_ephemeral_deny_settings(
                 [Path(denied) for denied in request.denied_read_write_paths],
                 deny_shell_commands=request.deny_shell_commands,
+                extra_deny_rules=request.extra_deny_rules,
             )
             command.extend(["--settings", json.dumps(settings_payload, separators=(",", ":"))])
         command.append(f"--print={request.prompt}")

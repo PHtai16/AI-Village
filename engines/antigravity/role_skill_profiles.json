@@ -1,0 +1,142 @@
+{
+  "schema_version": "1.0.0",
+  "sensitive_mcp_servers": [
+    "computer-control",
+    "desktop-commander",
+    "figma_figma",
+    "canva_canva",
+    "invideo_invideo",
+    "kling-ai_kling-ai",
+    "gsheets",
+    "atlassian-twg-cli"
+  ],
+  "departments": {
+    "orchestration": {
+      "description": "Master orchestrator decomposition, dependency planning, meeting synthesis and final QA coordination.",
+      "safe_skills": [
+        "ponytail",
+        "prompt-engineer",
+        "doc-coauthoring",
+        "output-verification"
+      ],
+      "approval_gated_mcps": [
+        "computer-control",
+        "desktop-commander",
+        "atlassian-twg-cli"
+      ]
+    },
+    "reception": {
+      "description": "Task intake triage, ambiguity detection, structured brief formatting and initial response framing.",
+      "safe_skills": [
+        "prompt-engineer",
+        "doc-coauthoring",
+        "content-and-copywriting"
+      ],
+      "approval_gated_mcps": [
+        "atlassian-twg-cli"
+      ]
+    },
+    "hr": {
+      "description": "Team composition, specialist capability matching, role architecture and onboarding calibration.",
+      "safe_skills": [
+        "doc-coauthoring",
+        "prompt-engineer",
+        "ponytail"
+      ],
+      "approval_gated_mcps": [
+        "atlassian-twg-cli"
+      ]
+    },
+    "marketing": {
+      "description": "Deep research, quantitative market/data analysis, copywriting and presentation content creation.",
+      "safe_skills": [
+        "deep-research",
+        "web-researcher",
+        "general-data-analysis",
+        "content-and-copywriting",
+        "office-document-creator"
+      ],
+      "approval_gated_mcps": [
+        "canva_canva",
+        "invideo_invideo",
+        "kling-ai_kling-ai",
+        "gsheets"
+      ]
+    },
+    "service": {
+      "description": "Client delivery coordination, art-directed UI/UX design, document synthesis and visual inspection.",
+      "safe_skills": [
+        "gemini-frontend-design",
+        "document-intelligence",
+        "doc-coauthoring",
+        "visual-inspection"
+      ],
+      "approval_gated_mcps": [
+        "figma_figma",
+        "canva_canva",
+        "atlassian-twg-cli"
+      ]
+    },
+    "it": {
+      "description": "Backend engineering, frontend component implementation, codebase investigation and safe artifact delivery.",
+      "safe_skills": [
+        "codebase-investigator",
+        "frontend-design",
+        "api-and-interface-design",
+        "ponytail",
+        "git-commit"
+      ],
+      "approval_gated_mcps": [
+        "desktop-commander"
+      ]
+    },
+    "qa": {
+      "description": "Independent output verification, code quality & security review, visual inspection and Playwright testing.",
+      "safe_skills": [
+        "output-verification",
+        "code-review-and-quality",
+        "security-and-hardening",
+        "webapp-testing",
+        "visual-inspection",
+        "playwright-cli"
+      ],
+      "approval_gated_mcps": [
+        "computer-control",
+        "desktop-commander"
+      ]
+    },
+    "vault": {
+      "description": "Evidence archiving, structured document curation, safe file organization and retrieval.",
+      "safe_skills": [
+        "document-intelligence",
+        "safe-file-operations",
+        "office-document-creator"
+      ],
+      "approval_gated_mcps": [
+        "gsheets"
+      ]
+    },
+    "process": {
+      "description": "Workflow retrospectives, SOP codification, continuous skill improvement and handoff hygiene.",
+      "safe_skills": [
+        "ponytail",
+        "doc-coauthoring",
+        "code-review-and-quality"
+      ],
+      "approval_gated_mcps": [
+        "atlassian-twg-cli"
+      ]
+    },
+    "resources": {
+      "description": "Quota/token governance, execution capacity estimation and usage cost auditing.",
+      "safe_skills": [
+        "general-data-analysis",
+        "spreadsheet-data-analyst",
+        "output-verification"
+      ],
+      "approval_gated_mcps": [
+        "gsheets"
+      ]
+    }
+  }
+}

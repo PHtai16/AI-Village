@@ -244,10 +244,12 @@ def test_phase_14_gate_i_village_3d_sync_and_fallback_e2e(tmp_path: Path) -> Non
             shell = page.locator("[data-component-id='mc.village_3d']")
             shell.wait_for(timeout=15000)
 
-            shell.get_by_text("Nhân sự: 0 / 10").wait_for(timeout=15000)
+            shell.get_by_text("Nhân sự: 0 / 23").wait_for(timeout=15000)
             shell.get_by_text("Đang chạy: 0").wait_for(timeout=10000)
+
+            page.get_by_test_id("toggle-catalog-drawer").click()
             shell.get_by_text("Cụm Phòng ban (9)").wait_for(timeout=10000)
-            shell.get_by_text("Nhân sự AI (10)").wait_for(timeout=10000)
+            shell.get_by_text("Nhân sự AI (23)").wait_for(timeout=10000)
 
             # Verify no fake RUNNING animation when idle
             it_worker_chip = page.locator("[data-village-agent='it.artifact_worker']")
@@ -271,6 +273,7 @@ def test_phase_14_gate_i_village_3d_sync_and_fallback_e2e(tmp_path: Path) -> Non
             # Switch back via topbar 2D/3D toggle button
             page.get_by_role("button", name="Mở Làng 3D").click()
             shell.wait_for(timeout=10000)
+            page.get_by_test_id("toggle-catalog-drawer").click()
 
             # 3. P14.04 & P14.05: Open Master Desk drawer in 3D Village and run a real task + meeting
             def _meeting_hook(_req: EngineRequest) -> None:
@@ -353,7 +356,7 @@ def test_phase_14_gate_i_village_3d_sync_and_fallback_e2e(tmp_path: Path) -> Non
             # 4. Reload consistency + 2D Home cross-check (Gate I)
             page.reload(wait_until="domcontentloaded")
             shell.get_by_text("Hoàn thành: 1").wait_for(timeout=10000)
-            shell.get_by_text("Nhân sự: 0 / 10").wait_for(timeout=10000)
+            shell.get_by_text("Nhân sự: 0 / 23").wait_for(timeout=10000)
 
             # 5. P14.06: Switch GPU mode to Eco and then 2D Fallback Map
             page.get_by_label("Chế độ đồ họa 3D").select_option("eco")

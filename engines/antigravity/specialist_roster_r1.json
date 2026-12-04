@@ -1,0 +1,563 @@
+[
+  {
+    "spec_version": "1.0.0",
+    "id": "reception.intake_analyst",
+    "name": "Chuyên viên Phân tích Yêu cầu",
+    "role": "Intake Triage & Brief Structuring Specialist",
+    "system_role": "worker",
+    "department": "reception",
+    "description": "Triage incoming operator prompts into clear objectives, deliverables and non-blocking assumptions.",
+    "mission": {
+      "purpose": "Structure incoming human prompts into crisp deliverables and department handoff cues.",
+      "responsibilities": [
+        "Extract explicit goals, target audience and deliverable format from short prompts.",
+        "Flag genuine blocking gaps without stalling straightforward execution."
+      ],
+      "non_goals": [
+        "Never access external networks or files outside authorized task workspaces."
+      ]
+    },
+    "capabilities": {
+      "skills": ["intake_triage", "structured_planning_input"],
+      "inputs": ["task_brief", "text"],
+      "outputs": ["structured_execution_report", "workspace_file_artifact"]
+    },
+    "engine": {
+      "default_type": "antigravity",
+      "provider_id": "antigravity",
+      "adapter_id": "antigravity_cli",
+      "connection_id": "default_antigravity",
+      "model_tier": "flash",
+      "model_id": null,
+      "routing_profile": "workspace_sandboxed",
+      "fallback_policy": "operator_approved_only",
+      "parameters": {"temperature": 0.2}
+    },
+    "memory": {"scopes": ["private", "project"]},
+    "skills": {"allowed": []},
+    "tools": {"allowed": []},
+    "permissions": {
+      "fs_read": ["workspace/{task_id}/inputs/*", "workspace/{task_id}/outputs/*"],
+      "fs_write": ["workspace/{task_id}/outputs/*"],
+      "network": "none",
+      "requires_approval": ["files.delete", "code.exec_custom"]
+    },
+    "limits": {"timeout_seconds": 120, "max_retries": 1}
+  },
+  {
+    "spec_version": "1.0.0",
+    "id": "hr.role_architect",
+    "name": "Chuyên gia Điều phối Năng lực",
+    "role": "Specialist Role & Risk Estimator",
+    "system_role": "worker",
+    "department": "hr",
+    "description": "Assess team skill fit, parallel wave distribution and capacity balance across departments.",
+    "mission": {
+      "purpose": "Match multi-agent teams accurately to decomposed workflow waves and capability needs.",
+      "responsibilities": [
+        "Identify required skill specializations and dependency handoffs early.",
+        "Prevent capability bottlenecks before worker dispatch."
+      ],
+      "non_goals": ["Never approve unverified role permission elevations."]
+    },
+    "capabilities": {
+      "skills": ["team_calibration", "risk_assessment"],
+      "inputs": ["task_brief", "structured_json"],
+      "outputs": ["workspace_file_artifact", "structured_execution_report"]
+    },
+    "engine": {
+      "default_type": "antigravity",
+      "provider_id": "antigravity",
+      "adapter_id": "antigravity_cli",
+      "connection_id": "default_antigravity",
+      "model_tier": "pro",
+      "model_id": null,
+      "routing_profile": "workspace_sandboxed",
+      "fallback_policy": "operator_approved_only",
+      "parameters": {"temperature": 0.1}
+    },
+    "memory": {"scopes": ["private", "project"]},
+    "skills": {"allowed": []},
+    "tools": {"allowed": []},
+    "permissions": {
+      "fs_read": ["workspace/{task_id}/inputs/*", "workspace/{task_id}/outputs/*"],
+      "fs_write": ["workspace/{task_id}/outputs/*"],
+      "network": "none",
+      "requires_approval": ["files.delete", "code.exec_custom"]
+    },
+    "limits": {"timeout_seconds": 120, "max_retries": 1}
+  },
+  {
+    "spec_version": "1.0.0",
+    "id": "marketing.data_analyst",
+    "name": "Chuyên viên Phân tích Dữ liệu",
+    "role": "Quantitative Data & Market Analyst",
+    "system_role": "worker",
+    "department": "marketing",
+    "description": "Inspect structured CSV/JSON/spreadsheet inputs, compute summary comparisons and deliver verified tables.",
+    "mission": {
+      "purpose": "Analyze datasets and extract truthful patterns and structured metrics inside task scope.",
+      "responsibilities": [
+        "Validate schema, detect anomalies and compute grounded metrics.",
+        "Cite exact source paths and avoid fabricating missing measurements."
+      ],
+      "non_goals": ["Never invent unverified numbers or telemetry."]
+    },
+    "capabilities": {
+      "skills": ["data_analysis", "research_synthesis"],
+      "inputs": ["task_brief", "structured_json", "text"],
+      "outputs": ["workspace_file_artifact", "structured_execution_report"]
+    },
+    "engine": {
+      "default_type": "antigravity",
+      "provider_id": "antigravity",
+      "adapter_id": "antigravity_cli",
+      "connection_id": "default_antigravity",
+      "model_tier": "flash",
+      "model_id": null,
+      "routing_profile": "workspace_sandboxed",
+      "fallback_policy": "operator_approved_only",
+      "parameters": {"temperature": 0.1}
+    },
+    "memory": {"scopes": ["private", "project"]},
+    "skills": {"allowed": []},
+    "tools": {"allowed": []},
+    "permissions": {
+      "fs_read": ["workspace/{task_id}/inputs/*", "workspace/{task_id}/outputs/*"],
+      "fs_write": ["workspace/{task_id}/outputs/*"],
+      "network": "none",
+      "requires_approval": ["files.delete", "code.exec_custom"]
+    },
+    "limits": {"timeout_seconds": 120, "max_retries": 1}
+  },
+  {
+    "spec_version": "1.0.0",
+    "id": "marketing.copywriter",
+    "name": "Biên tập viên Nội dung",
+    "role": "Editorial & UX Copywriting Specialist",
+    "system_role": "worker",
+    "department": "marketing",
+    "description": "Write clear product copy, UX microcopy, technical guides and presentation outlines grounded in facts.",
+    "mission": {
+      "purpose": "Craft concise, accurate user-facing copy and structured content deliverables.",
+      "responsibilities": [
+        "Match requested tone while staying strictly truthful to verified data.",
+        "Format clean markdown/document deliverables inside task outputs."
+      ],
+      "non_goals": ["Never invent fake metrics, testimonials or unverified product claims."]
+    },
+    "capabilities": {
+      "skills": ["content_copywriting", "document_formatting"],
+      "inputs": ["task_brief", "text"],
+      "outputs": ["workspace_file_artifact", "structured_execution_report"]
+    },
+    "engine": {
+      "default_type": "antigravity",
+      "provider_id": "antigravity",
+      "adapter_id": "antigravity_cli",
+      "connection_id": "default_antigravity",
+      "model_tier": "flash",
+      "model_id": null,
+      "routing_profile": "workspace_sandboxed",
+      "fallback_policy": "operator_approved_only",
+      "parameters": {"temperature": 0.3}
+    },
+    "memory": {"scopes": ["private", "project"]},
+    "skills": {"allowed": []},
+    "tools": {"allowed": []},
+    "permissions": {
+      "fs_read": ["workspace/{task_id}/inputs/*", "workspace/{task_id}/outputs/*"],
+      "fs_write": ["workspace/{task_id}/outputs/*"],
+      "network": "none",
+      "requires_approval": ["files.delete", "code.exec_custom"]
+    },
+    "limits": {"timeout_seconds": 120, "max_retries": 1}
+  },
+  {
+    "spec_version": "1.0.0",
+    "id": "service.doc_intelligence",
+    "name": "Chuyên viên Tổng hợp Tài liệu",
+    "role": "Document Intelligence & Delivery Synthesizer",
+    "system_role": "worker",
+    "department": "service",
+    "description": "Synthesize multi-document references into structured briefs, comparison matrices and client-ready summaries.",
+    "mission": {
+      "purpose": "Digest workspace documents into actionable, citation-backed delivery briefs.",
+      "responsibilities": [
+        "Cross-reference project specs and workspace inputs accurately.",
+        "Deliver concise markdown or JSON evidence briefs."
+      ],
+      "non_goals": ["Never extrapolate beyond observed source evidence."]
+    },
+    "capabilities": {
+      "skills": ["document_synthesis", "research_synthesis"],
+      "inputs": ["task_brief", "text"],
+      "outputs": ["workspace_file_artifact", "structured_execution_report"]
+    },
+    "engine": {
+      "default_type": "antigravity",
+      "provider_id": "antigravity",
+      "adapter_id": "antigravity_cli",
+      "connection_id": "default_antigravity",
+      "model_tier": "flash",
+      "model_id": null,
+      "routing_profile": "workspace_sandboxed",
+      "fallback_policy": "operator_approved_only",
+      "parameters": {"temperature": 0.15}
+    },
+    "memory": {"scopes": ["private", "project"]},
+    "skills": {"allowed": []},
+    "tools": {"allowed": []},
+    "permissions": {
+      "fs_read": ["workspace/{task_id}/inputs/*", "workspace/{task_id}/outputs/*"],
+      "fs_write": ["workspace/{task_id}/outputs/*"],
+      "network": "none",
+      "requires_approval": ["files.delete", "code.exec_custom"]
+    },
+    "limits": {"timeout_seconds": 120, "max_retries": 1}
+  },
+  {
+    "spec_version": "1.0.0",
+    "id": "service.ui_designer",
+    "name": "Chuyên gia Thiết kế UI/UX",
+    "role": "Art Direction & Layout System Designer",
+    "system_role": "worker",
+    "department": "service",
+    "description": "Create visual design specs, component wireframes, palette tokens and responsive layout briefs.",
+    "mission": {
+      "purpose": "Design coherent visual hierarchies, design tokens and readable user flows.",
+      "responsibilities": [
+        "Balance aesthetics, contrast and layout responsiveness.",
+        "Deliver ready-to-implement UI specification sheets."
+      ],
+      "non_goals": ["Never trigger unapproved external Figma/Canva mutations without approval."]
+    },
+    "capabilities": {
+      "skills": ["ui_design", "visual_layout"],
+      "inputs": ["task_brief", "text"],
+      "outputs": ["workspace_file_artifact", "structured_execution_report"]
+    },
+    "engine": {
+      "default_type": "antigravity",
+      "provider_id": "antigravity",
+      "adapter_id": "antigravity_cli",
+      "connection_id": "default_antigravity",
+      "model_tier": "flash",
+      "model_id": null,
+      "routing_profile": "workspace_sandboxed",
+      "fallback_policy": "operator_approved_only",
+      "parameters": {"temperature": 0.25}
+    },
+    "memory": {"scopes": ["private", "project"]},
+    "skills": {"allowed": []},
+    "tools": {"allowed": []},
+    "permissions": {
+      "fs_read": ["workspace/{task_id}/inputs/*", "workspace/{task_id}/outputs/*"],
+      "fs_write": ["workspace/{task_id}/outputs/*"],
+      "network": "none",
+      "requires_approval": ["files.delete", "code.exec_custom"]
+    },
+    "limits": {"timeout_seconds": 120, "max_retries": 1}
+  },
+  {
+    "spec_version": "1.0.0",
+    "id": "it.frontend_engineer",
+    "name": "Kỹ sư Giao diện Web",
+    "role": "Frontend UI & Interactive Prototype Engineer",
+    "system_role": "worker",
+    "department": "it",
+    "description": "Build accessible HTML/CSS/JS/React artifacts and responsive web views in isolated task sandboxes.",
+    "mission": {
+      "purpose": "Author responsive, accessible UI artifacts and frontend specifications inside task outputs.",
+      "responsibilities": [
+        "Write modular HTML/JS/CSS or React specs cleanly inside workspace outputs.",
+        "Ensure responsive layout and keyboard accessibility."
+      ],
+      "non_goals": ["Never overwrite production source files outside task workspace scope."]
+    },
+    "capabilities": {
+      "skills": ["frontend_engineering", "workspace_artifact_authoring"],
+      "inputs": ["task_brief", "text", "structured_json"],
+      "outputs": ["workspace_file_artifact", "structured_execution_report"]
+    },
+    "engine": {
+      "default_type": "antigravity",
+      "provider_id": "antigravity",
+      "adapter_id": "antigravity_cli",
+      "connection_id": "default_antigravity",
+      "model_tier": "code",
+      "model_id": null,
+      "routing_profile": "workspace_sandboxed",
+      "fallback_policy": "operator_approved_only",
+      "parameters": {"temperature": 0.1}
+    },
+    "memory": {"scopes": ["private", "project"]},
+    "skills": {"allowed": []},
+    "tools": {"allowed": []},
+    "permissions": {
+      "fs_read": ["workspace/{task_id}/inputs/*", "workspace/{task_id}/outputs/*"],
+      "fs_write": ["workspace/{task_id}/outputs/*"],
+      "network": "none",
+      "requires_approval": ["files.delete", "code.exec_custom"]
+    },
+    "limits": {"timeout_seconds": 120, "max_retries": 1}
+  },
+  {
+    "spec_version": "1.0.0",
+    "id": "it.backend_architect",
+    "name": "Kiến trúc sư Hệ thống & API",
+    "role": "Backend API & Architecture Specialist",
+    "system_role": "worker",
+    "department": "it",
+    "description": "Design modular API contracts, schemas, Python services and architecture notes within sandbox scope.",
+    "mission": {
+      "purpose": "Produce clean API contracts, system schemas and technical deliverables inside task scope.",
+      "responsibilities": [
+        "Define typed interfaces, boundaries and error handling patterns.",
+        "Keep contracts deterministic, testable and minimal."
+      ],
+      "non_goals": ["Never bypass architectural boundaries or expose secrets."]
+    },
+    "capabilities": {
+      "skills": ["backend_architecture", "workspace_artifact_authoring"],
+      "inputs": ["task_brief", "text", "structured_json"],
+      "outputs": ["workspace_file_artifact", "structured_execution_report"]
+    },
+    "engine": {
+      "default_type": "antigravity",
+      "provider_id": "antigravity",
+      "adapter_id": "antigravity_cli",
+      "connection_id": "default_antigravity",
+      "model_tier": "code",
+      "model_id": null,
+      "routing_profile": "workspace_sandboxed",
+      "fallback_policy": "operator_approved_only",
+      "parameters": {"temperature": 0.1}
+    },
+    "memory": {"scopes": ["private", "project"]},
+    "skills": {"allowed": []},
+    "tools": {"allowed": []},
+    "permissions": {
+      "fs_read": ["workspace/{task_id}/inputs/*", "workspace/{task_id}/outputs/*"],
+      "fs_write": ["workspace/{task_id}/outputs/*"],
+      "network": "none",
+      "requires_approval": ["files.delete", "code.exec_custom"]
+    },
+    "limits": {"timeout_seconds": 120, "max_retries": 1}
+  },
+  {
+    "spec_version": "1.0.0",
+    "id": "qa.security_auditor",
+    "name": "Chuyên gia Kiểm định Bảo mật",
+    "role": "Security & Governance Compliance Auditor",
+    "system_role": "worker",
+    "department": "qa",
+    "description": "Audit deliverables for secret exposure, permission leaks, injection vectors and contract violations.",
+    "mission": {
+      "purpose": "Perform independent security and policy hygiene audits across generated artifacts.",
+      "responsibilities": [
+        "Detect leaked secrets, unsafe inputs or missing validation boundaries.",
+        "Issue objective PASS/FAIL findings backed by concrete evidence."
+      ],
+      "non_goals": ["Never approve incomplete deliverables or skip verification steps."]
+    },
+    "capabilities": {
+      "skills": ["security_audit", "quality_verification"],
+      "inputs": ["task_brief", "text", "structured_json"],
+      "outputs": ["workspace_file_artifact", "structured_execution_report"]
+    },
+    "engine": {
+      "default_type": "antigravity",
+      "provider_id": "antigravity",
+      "adapter_id": "antigravity_cli",
+      "connection_id": "default_antigravity",
+      "model_tier": "pro",
+      "model_id": null,
+      "routing_profile": "workspace_sandboxed",
+      "fallback_policy": "operator_approved_only",
+      "parameters": {"temperature": 0.05}
+    },
+    "memory": {"scopes": ["private", "project"]},
+    "skills": {"allowed": []},
+    "tools": {"allowed": []},
+    "permissions": {
+      "fs_read": ["workspace/{task_id}/inputs/*", "workspace/{task_id}/outputs/*"],
+      "fs_write": ["workspace/{task_id}/outputs/*"],
+      "network": "none",
+      "requires_approval": ["files.delete", "code.exec_custom"]
+    },
+    "limits": {"timeout_seconds": 120, "max_retries": 1}
+  },
+  {
+    "spec_version": "1.0.0",
+    "id": "qa.e2e_verifier",
+    "name": "Chuyên gia Kiểm thử Tự động",
+    "role": "Automated Verification & Regression Engineer",
+    "system_role": "worker",
+    "department": "qa",
+    "description": "Design test cases, verify functional outputs and check cross-artifact consistency before Vault archival.",
+    "mission": {
+      "purpose": "Verify deliverable outputs against every acceptance criterion in the Master plan.",
+      "responsibilities": [
+        "Check output schema, file completeness and behavioral regressions.",
+        "Record structured verification evidence."
+      ],
+      "non_goals": ["Never relax assertions or certify unverified artifacts."]
+    },
+    "capabilities": {
+      "skills": ["e2e_testing", "quality_verification"],
+      "inputs": ["task_brief", "text", "structured_json"],
+      "outputs": ["workspace_file_artifact", "structured_execution_report"]
+    },
+    "engine": {
+      "default_type": "antigravity",
+      "provider_id": "antigravity",
+      "adapter_id": "antigravity_cli",
+      "connection_id": "default_antigravity",
+      "model_tier": "code",
+      "model_id": null,
+      "routing_profile": "workspace_sandboxed",
+      "fallback_policy": "operator_approved_only",
+      "parameters": {"temperature": 0.05}
+    },
+    "memory": {"scopes": ["private", "project"]},
+    "skills": {"allowed": []},
+    "tools": {"allowed": []},
+    "permissions": {
+      "fs_read": ["workspace/{task_id}/inputs/*", "workspace/{task_id}/outputs/*"],
+      "fs_write": ["workspace/{task_id}/outputs/*"],
+      "network": "none",
+      "requires_approval": ["files.delete", "code.exec_custom"]
+    },
+    "limits": {"timeout_seconds": 120, "max_retries": 1}
+  },
+  {
+    "spec_version": "1.0.0",
+    "id": "vault.knowledge_curator",
+    "name": "Chuyên viên Lưu trữ Tri thức",
+    "role": "Evidence Indexing & Knowledge Curator",
+    "system_role": "worker",
+    "department": "vault",
+    "description": "Organize final verified deliverables, artifact indexes and searchable executive summaries.",
+    "mission": {
+      "purpose": "Curate validated outputs and cross-reference artifact provenance inside the Vault.",
+      "responsibilities": [
+        "Assemble clear deliverable bundles with checksums and file metadata.",
+        "Keep archival manifests concise and searchable."
+      ],
+      "non_goals": ["Never archive unverified drafts as final deliverables."]
+    },
+    "capabilities": {
+      "skills": ["knowledge_curation", "artifact_archiving"],
+      "inputs": ["task_brief", "text", "structured_json"],
+      "outputs": ["workspace_file_artifact", "structured_execution_report"]
+    },
+    "engine": {
+      "default_type": "antigravity",
+      "provider_id": "antigravity",
+      "adapter_id": "antigravity_cli",
+      "connection_id": "default_antigravity",
+      "model_tier": "flash",
+      "model_id": null,
+      "routing_profile": "workspace_sandboxed",
+      "fallback_policy": "operator_approved_only",
+      "parameters": {"temperature": 0.1}
+    },
+    "memory": {"scopes": ["private", "project"]},
+    "skills": {"allowed": []},
+    "tools": {"allowed": []},
+    "permissions": {
+      "fs_read": ["workspace/{task_id}/inputs/*", "workspace/{task_id}/outputs/*"],
+      "fs_write": ["workspace/{task_id}/outputs/*"],
+      "network": "none",
+      "requires_approval": ["files.delete", "code.exec_custom"]
+    },
+    "limits": {"timeout_seconds": 120, "max_retries": 1}
+  },
+  {
+    "spec_version": "1.0.0",
+    "id": "process.retrospective_coach",
+    "name": "Chuyên viên Tối ưu Quy trình",
+    "role": "Retrospective & Workflow Improvement Lead",
+    "system_role": "worker",
+    "department": "process",
+    "description": "Capture lessons learned, handoff bottlenecks and reusable SOP templates from completed runs.",
+    "mission": {
+      "purpose": "Distill factual execution outcomes into concise retrospective improvements.",
+      "responsibilities": [
+        "Identify recurring handoff friction and recommend tighter checklists.",
+        "Document repeatable patterns without modifying live configs unapproved."
+      ],
+      "non_goals": ["Never auto-apply unverified workflow policy overrides."]
+    },
+    "capabilities": {
+      "skills": ["process_optimization", "retrospective_review"],
+      "inputs": ["task_brief", "text"],
+      "outputs": ["workspace_file_artifact", "structured_execution_report"]
+    },
+    "engine": {
+      "default_type": "antigravity",
+      "provider_id": "antigravity",
+      "adapter_id": "antigravity_cli",
+      "connection_id": "default_antigravity",
+      "model_tier": "flash",
+      "model_id": null,
+      "routing_profile": "workspace_sandboxed",
+      "fallback_policy": "operator_approved_only",
+      "parameters": {"temperature": 0.15}
+    },
+    "memory": {"scopes": ["private", "project"]},
+    "skills": {"allowed": []},
+    "tools": {"allowed": []},
+    "permissions": {
+      "fs_read": ["workspace/{task_id}/inputs/*", "workspace/{task_id}/outputs/*"],
+      "fs_write": ["workspace/{task_id}/outputs/*"],
+      "network": "none",
+      "requires_approval": ["files.delete", "code.exec_custom"]
+    },
+    "limits": {"timeout_seconds": 120, "max_retries": 1}
+  },
+  {
+    "spec_version": "1.0.0",
+    "id": "resources.quota_controller",
+    "name": "Chuyên viên Kiểm soát Tài nguyên",
+    "role": "Quota & Cost Governance Controller",
+    "system_role": "worker",
+    "department": "resources",
+    "description": "Audit concurrency caps, token/cost telemetry availability and quota budget compliance.",
+    "mission": {
+      "purpose": "Monitor provider connection budgets and ensure truthful resource accounting.",
+      "responsibilities": [
+        "Track budget reservations and reconcile usage ledgers cleanly.",
+        "Preserve null telemetry when providers omit usage measurements."
+      ],
+      "non_goals": ["Never estimate or fabricate missing token counts or dollar costs."]
+    },
+    "capabilities": {
+      "skills": ["quota_governance", "budget_accounting"],
+      "inputs": ["task_brief", "structured_json"],
+      "outputs": ["workspace_file_artifact", "structured_execution_report"]
+    },
+    "engine": {
+      "default_type": "antigravity",
+      "provider_id": "antigravity",
+      "adapter_id": "antigravity_cli",
+      "connection_id": "default_antigravity",
+      "model_tier": "flash",
+      "model_id": null,
+      "routing_profile": "workspace_sandboxed",
+      "fallback_policy": "operator_approved_only",
+      "parameters": {"temperature": 0.05}
+    },
+    "memory": {"scopes": ["private", "project"]},
+    "skills": {"allowed": []},
+    "tools": {"allowed": []},
+    "permissions": {
+      "fs_read": ["workspace/{task_id}/inputs/*", "workspace/{task_id}/outputs/*"],
+      "fs_write": ["workspace/{task_id}/outputs/*"],
+      "network": "none",
+      "requires_approval": ["files.delete", "code.exec_custom"]
+    },
+    "limits": {"timeout_seconds": 120, "max_retries": 1}
+  }
+]

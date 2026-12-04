@@ -10,6 +10,7 @@ import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
 import { MeetingRoomView } from '../meetings/MeetingRoomView.jsx';
 import { VaultView } from '../vault/VaultView.jsx';
+import { FloatingHud } from './FloatingHud.jsx';
 import { Village2DFallbackMap } from './Village2DFallbackMap.jsx';
 import { VillageSceneEngine } from './VillageSceneEngine.js';
 import { VILLAGE_MC_OBJECTS, deriveVillageWorldState } from './villageConfig.js';
@@ -48,8 +49,19 @@ function DrawerPanel({ spec }) {
 }
 
 export function Village3DView({ routeParams }) {
-  const { overview, tasks, departments, agents, meetings, actionInbox, notifications, lastSequence } =
-    useMissionControl();
+  const {
+    overview,
+    tasks,
+    departments,
+    agents,
+    meetings,
+    actionInbox,
+    notifications,
+    connectionState,
+    lastSequence,
+    refreshAll,
+    subscribeVillageEvents,
+  } = useMissionControl();
 
   const canvasWrapRef = useRef(null);
   const engineRef = useRef(null);
@@ -58,6 +70,7 @@ export function Village3DView({ routeParams }) {
   const [fallback2D, setFallback2D] = useState(false);
   const [webglNotice, setWebglNotice] = useState(null);
   const [hoverLabel, setHoverLabel] = useState('');
+  const [catalogOpen, setCatalogOpen] = useState(false);
   const [drawerObject, setDrawerObject] = useState(null);
   const [selectedDept, setSelectedDept] = useState(null);
   const [selectedAgentState, setSelectedAgentState] = useState(null);
@@ -86,21 +99,15 @@ export function Village3DView({ routeParams }) {
     setDrawerObject(null);
     setSelectedAgentState(null);
     setSelectedDept(deptLayout);
-    const engine = engineRef.current;
-    if (engine) {
-      const [dx, , dz] = deptLayout.position;
-      engine.focusCamera(null, [dx * 0.42, 8.5, dz * 0.42 + 6.5], [dx, 1.0, dz]);
-    }
+    engineRef.current?.focusPosition?.(deptLayout.position);
   }, []);
 
   const handleSelectAgent = useCallback((agentState) => {
     setDrawerObject(null);
     setSelectedDept(null);
     setSelectedAgentState(agentState);
-    const engine = engineRef.current;
-    if (engine && agentState?.anchor) {
-      const [ax, , az] = agentState.anchor;
-      engine.focusCamera(null, [ax + 3.8, 5.5, az + 5.2], [ax, 1.0, az]);
+    if (agentState?.anchor) {
+      engineRef.current?.focusPosition?.(agentState.anchor);
     }
   }, []);
 
@@ -145,7 +152,7 @@ export function Village3DView({ routeParams }) {
       engine.dispose();
       engineRef.current = null;
     };
-  }, [fallback2D]); // Engine lifecycle mounts once per 3D toggle
+  }, [fallback2D]); // Engine lifecycle mounts once per 2.5D/2D toggle
 
   useEffect(() => {
     if (engineRef.current && !fallback2D) {
@@ -166,151 +173,153 @@ export function Village3DView({ routeParams }) {
   }, [drawerObject, fallback2D]);
 
   useEffect(() => {
-    if (!drawerObject) return undefined;
+    if (!subscribeVillageEvents) return undefined;
+    return subscribeVillageEvents((entry) => {
+      engineRef.current?.enqueueFxEvent?.(entry);
+    });
+  }, [subscribeVillageEvents]);
+
+  useEffect(() => {
     function onKeyDown(e) {
       if (e.key === 'Escape') {
-        setDrawerObject(null);
+        if (drawerObject) {
+          setDrawerObject(null);
+        } else if (selectedAgentState || selectedDept) {
+          setSelectedAgentState(null);
+          setSelectedDept(null);
+        } else if (catalogOpen) {
+          setCatalogOpen(false);
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [drawerObject]);
+  }, [drawerObject, selectedAgentState, selectedDept, catalogOpen]);
 
   const agentsList = Object.values(worldState.agentStates);
+  const totalAgents = agents.length || overview?.registered_agents_count || agentsList.length;
+
+  const handleGpuChange = (val) => {
+    if (val === 'fallback2d') {
+      setFallback2D(true);
+    } else {
+      setFallback2D(false);
+      setGpuMode(val);
+    }
+  };
+
+  const handleOpenInboxDrawer = () => {
+    const inboxSpec = VILLAGE_MC_OBJECTS.find((o) => o.componentId === 'mc.action_inbox');
+    if (inboxSpec) handleSelectObject(inboxSpec);
+  };
 
   return (
-    <div className="village-shell" data-component-id="mc.village_3d">
-      {/* Thanh trạng thái Pastel đồng bộ dữ liệu thật */}
-      <section className="village-topbar" aria-label="Thanh trạng thái Làng 3D">
-        <div className="village-kpi-strip">
-          <span className="village-pill pill-mint">Đang chạy: {overview?.active_tasks ?? 0}</span>
-          <span className="village-pill pill-baby">Đang chờ: {overview?.queued_tasks ?? 0}</span>
-          <span className="village-pill pill-pink">Cần duyệt / Inbox: {overview?.action_inbox_count ?? 0}</span>
-          <span className="village-pill pill-butter">Hoàn thành: {overview?.completed_tasks ?? 0}</span>
-          <span className="village-pill pill-lavender">
-            Nhân sự: {overview?.active_agents_count ?? 0} / {agents.length || overview?.registered_agents_count || 0}
-          </span>
-          <span className="muted-text mono">seq #{lastSequence}</span>
-        </div>
-
-        <div className="village-cam-controls">
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => engineRef.current?.focusCamera('overview')}
-          >
-            Toàn cảnh
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => engineRef.current?.focusCamera('master')}
-          >
-            Bàn Master
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => engineRef.current?.focusCamera('meeting')}
-          >
-            Phòng họp
-          </button>
-          <select
-            aria-label="Chế độ đồ họa 3D"
-            value={fallback2D ? 'fallback2d' : gpuMode}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v === 'fallback2d') {
-                setFallback2D(true);
-              } else {
-                setFallback2D(false);
-                setGpuMode(v);
-              }
-            }}
-          >
-            <option value="high">3D Chuẩn</option>
-            <option value="eco">3D Tiết kiệm GPU</option>
-            <option value="fallback2d">Bản đồ 2D dự phòng</option>
-          </select>
-        </div>
-      </section>
-
-      {webglNotice ? <div className="state-box state-info">{webglNotice}</div> : null}
-
-      <div className="village-stage-layout">
-        {/* Khu vực hiển thị 3D Canvas hoặc Bản đồ 2D dự phòng */}
-        <div className="village-canvas-box">
-          {fallback2D ? (
-            <Village2DFallbackMap
-              worldState={worldState}
-              onSelectObject={handleSelectObject}
-              onSelectDepartment={handleSelectDepartment}
-              onSelectAgent={handleSelectAgent}
-              selectedObjectId={drawerObject?.componentId || ''}
-            />
-          ) : (
-            <>
-              <div ref={canvasWrapRef} className="village-canvas-mount" aria-label="Không gian Làng AI Village 3D" />
-              {hoverLabel ? <div className="village-hover-badge">{hoverLabel}</div> : null}
-            </>
-          )}
-        </div>
-
-        {/* Thanh Dock truy cập nhanh 18 đồ vật, phòng ban & nhân sự thật */}
-        <aside className="village-dock panel" aria-label="Danh mục tương tác trong Làng 3D">
-          <h3>Đồ vật Mission Control (18)</h3>
-          <div className="village-dock-list">
-            {VILLAGE_MC_OBJECTS.map((obj) => (
-              <button
-                key={obj.componentId}
-                type="button"
-                data-village-object={obj.componentId}
-                className={drawerObject?.componentId === obj.componentId ? 'village-chip active' : 'village-chip'}
-                style={{ borderLeft: `4px solid ${obj.color}` }}
-                onClick={() => handleSelectObject(obj)}
-              >
-                <span>{obj.label}</span>
-              </button>
-            ))}
-          </div>
-
-          <h3 style={{ marginTop: '0.85rem' }}>Cụm Phòng ban ({worldState.departmentLayouts.length})</h3>
-          <div className="village-dock-list">
-            {worldState.departmentLayouts.map((d) => (
-              <button
-                key={d.department_id}
-                type="button"
-                data-village-dept={d.department_id}
-                className={selectedDept?.department_id === d.department_id ? 'village-chip active' : 'village-chip'}
-                style={{ borderLeft: `4px solid ${d.color}` }}
-                onClick={() => handleSelectDepartment(d)}
-              >
-                <span>{d.name}</span>
-              </button>
-            ))}
-          </div>
-
-          <h3 style={{ marginTop: '0.85rem' }}>Nhân sự AI ({agentsList.length})</h3>
-          <div className="village-dock-list">
-            {agentsList.map((st) => (
-              <button
-                key={st.agent.agent_id}
-                type="button"
-                data-village-agent={st.agent.agent_id}
-                className={selectedAgentState?.agent.agent_id === st.agent.agent_id ? 'village-chip active' : 'village-chip'}
-                onClick={() => handleSelectAgent(st)}
-              >
-                <span>{st.agent.name}</span>
-                <StatusBadge status={st.villageState} />
-              </button>
-            ))}
-          </div>
-        </aside>
+    <div className="village-shell village-shell-fullbleed" data-component-id="mc.village_3d">
+      {/* Full-bleed 2.5D Architectural Dollhouse Stage or 2D Fallback */}
+      <div className={fallback2D ? 'village-canvas-box village-canvas-fallback-wrap' : 'village-canvas-box village-canvas-fullbleed'}>
+        {fallback2D ? (
+          <Village2DFallbackMap
+            worldState={worldState}
+            onSelectObject={handleSelectObject}
+            onSelectDepartment={handleSelectDepartment}
+            onSelectAgent={handleSelectAgent}
+            selectedObjectId={drawerObject?.componentId || ''}
+          />
+        ) : (
+          <div ref={canvasWrapRef} className="village-canvas-mount village-canvas-mount-fullbleed" aria-label="Không gian Văn phòng 2.5D AI Village" />
+        )}
       </div>
 
-      {/* Thẻ thông tin Phòng ban khi click phòng ban */}
+      {/* Floating Glass HUD Overlays */}
+      <FloatingHud
+        overview={overview}
+        tasks={tasks}
+        agentsCount={totalAgents}
+        activeMeetingsCount={(worldState.activeMeetings || []).length}
+        connectionState={connectionState}
+        lastSequence={lastSequence}
+        gpuMode={gpuMode}
+        fallback2D={fallback2D}
+        onGpuChange={handleGpuChange}
+        catalogOpen={catalogOpen}
+        onToggleCatalog={() => setCatalogOpen((prev) => !prev)}
+        onFocusPreset={(preset) => engineRef.current?.focusCamera?.(preset)}
+        onOpenInboxDrawer={handleOpenInboxDrawer}
+        refreshAll={refreshAll}
+      />
+
+      {webglNotice ? <div className="state-box state-info v25-webgl-notice">{webglNotice}</div> : null}
+      {hoverLabel ? <div className="village-hover-badge v25-hover-floating">{hoverLabel}</div> : null}
+
+      {/* Collapsible Right ContextDrawer (contains 18 mc.* objects, 9 Departments, 23 AI Agents) */}
+      {catalogOpen ? (
+        <aside className="v25-glass v25-context-drawer" aria-label="Danh mục tương tác trong Làng 3D">
+          <div className="v25-context-drawer-head">
+            <strong>Danh mục Trụ sở</strong>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setCatalogOpen(false)}
+            >
+              Đóng
+            </button>
+          </div>
+
+          <div className="v25-context-drawer-body">
+            <h3>Đồ vật Mission Control ({VILLAGE_MC_OBJECTS.length})</h3>
+            <div className="village-dock-list">
+              {VILLAGE_MC_OBJECTS.map((obj) => (
+                <button
+                  key={obj.componentId}
+                  type="button"
+                  data-village-object={obj.componentId}
+                  className={drawerObject?.componentId === obj.componentId ? 'village-chip active' : 'village-chip'}
+                  style={{ borderLeft: `4px solid ${obj.color}` }}
+                  onClick={() => handleSelectObject(obj)}
+                >
+                  <span>{obj.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <h3 style={{ marginTop: '0.85rem' }}>Cụm Phòng ban ({worldState.departmentLayouts.length})</h3>
+            <div className="village-dock-list">
+              {worldState.departmentLayouts.map((d) => (
+                <button
+                  key={d.department_id}
+                  type="button"
+                  data-village-dept={d.department_id}
+                  className={selectedDept?.department_id === d.department_id ? 'village-chip active' : 'village-chip'}
+                  style={{ borderLeft: `4px solid ${d.color}` }}
+                  onClick={() => handleSelectDepartment(d)}
+                >
+                  <span>{d.name}</span>
+                </button>
+              ))}
+            </div>
+
+            <h3 style={{ marginTop: '0.85rem' }}>Nhân sự AI ({agentsList.length})</h3>
+            <div className="village-dock-list">
+              {agentsList.map((st) => (
+                <button
+                  key={st.agent.agent_id}
+                  type="button"
+                  data-village-agent={st.agent.agent_id}
+                  className={selectedAgentState?.agent.agent_id === st.agent.agent_id ? 'village-chip active' : 'village-chip'}
+                  onClick={() => handleSelectAgent(st)}
+                >
+                  <span>{st.agent.name}</span>
+                  <StatusBadge status={st.villageState} />
+                </button>
+              ))}
+            </div>
+          </div>
+        </aside>
+      ) : null}
+
+      {/* Floating Department Card */}
       {selectedDept ? (
-        <section className="panel village-info-card" data-component-id="mc.department_card">
+        <section className="panel v25-glass v25-floating-info-card" data-component-id="mc.department_card">
           <div className="panel-header">
             <div>
               <h2>Phòng ban: {selectedDept.name}</h2>
@@ -332,9 +341,9 @@ export function Village3DView({ routeParams }) {
         </section>
       ) : null}
 
-      {/* Character Card khi click nhân vật Kenney */}
+      {/* Floating Character Card */}
       {selectedAgentState ? (
-        <section className="panel village-info-card" data-component-id="mc.character_card">
+        <section className="panel v25-glass v25-floating-info-card" data-component-id="mc.character_card">
           <div className="panel-header">
             <div>
               <h2>
@@ -368,7 +377,7 @@ export function Village3DView({ routeParams }) {
         </section>
       ) : null}
 
-      {/* Drawer 2D mở đúng component Mission Control dùng chung API/Store */}
+      {/* Embedded 2D Drawer opening exact Mission Control components */}
       {drawerObject ? (
         <div className="village-drawer-backdrop" role="dialog" aria-label={drawerObject.label}>
           <div className="village-drawer panel">

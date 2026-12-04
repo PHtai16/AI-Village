@@ -11,6 +11,7 @@ export function AppShell({ activeRoute, children }) {
   const { connectionState, lastSequence, actionInbox, overview, uiTheme, setUiTheme } = useMissionControl();
   const [menuOpen, setMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const isFullBleed = activeRoute === 'village';
 
   const incidentCount = (overview?.blocked_tasks ?? 0) + (overview?.failed_tasks ?? 0);
 
@@ -26,6 +27,28 @@ export function AppShell({ activeRoute, children }) {
     window.addEventListener('keydown', onGlobalKeyDown);
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
   }, [menuOpen]);
+
+  if (isFullBleed) {
+    return (
+      <div className="mc-layout mc-layout-fullbleed">
+        <a href="#main-content" className="skip-link">
+          Bỏ qua đến nội dung chính
+        </a>
+
+        {connectionState === 'OFFLINE' ? (
+          <div className="offline-banner offline-banner-floating" role="alert">
+            Mất kết nối luồng sự kiện realtime SSE. Dữ liệu sẽ tự đồng bộ lại từ snapshot khi kết nối phục hồi.
+          </div>
+        ) : null}
+
+        <main id="main-content" className="mc-content mc-content-fullbleed" tabIndex={-1}>
+          {children}
+        </main>
+
+        <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      </div>
+    );
+  }
 
   return (
     <div className="mc-layout">

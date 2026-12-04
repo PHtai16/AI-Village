@@ -114,6 +114,8 @@ class PipelineExecutionRequest(BaseModel):
     qa_verified_checks: list[str] = Field(default_factory=list, max_length=32)
     auto_reconcile_process_handoff: bool = True
     deliver_to_process_on_cleanup: bool = True
+    auto_plan: bool = False
+    auto_meeting: bool = True
     temp_targets: list[TempCleanupTarget] = Field(default_factory=list, max_length=256)
     preserve_paths: list[str] = Field(default_factory=list, max_length=256)
     timestamp: datetime | None = None
@@ -258,6 +260,7 @@ class CoordinatorOwnedHandle:
         owner_token: str,
         pid: int | None = None,
         cancel_callback: Callable[[], HandleTerminationOutcome | None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         """Initialize owned handle bound to a single Run owner token."""
         self._execution_id = execution_id
@@ -265,7 +268,7 @@ class CoordinatorOwnedHandle:
         self._pid = pid
         self._cancel_callback = cancel_callback
         self._lock = threading.Lock()
-        self._cancel_event = threading.Event()
+        self._cancel_event = cancel_event or threading.Event()
         self._stopped_event = threading.Event()
         self._running = True
 

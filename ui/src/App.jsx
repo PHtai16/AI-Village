@@ -57,7 +57,7 @@ export default function App() {
 
   useEffect(() => {
     if (!window.location.hash) {
-      window.location.hash = '#/home';
+      window.location.hash = '#/village';
     }
     const onHash = () => setLoc(parseHashRoute(window.location.hash));
     window.addEventListener('hashchange', onHash);

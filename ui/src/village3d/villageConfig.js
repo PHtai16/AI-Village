@@ -1,10 +1,11 @@
 export const VILLAGE_PALETTE = {
   creamBg: '#FFF9F0',
-  meadow: '#DFF2E1',
+  studioBg: '#F6EFE4',
+  floorSlab: '#EFE3D0',
   plazaTile: '#FAF0E1',
   woodPath: '#E9D3B3',
   woodDark: '#C9AD86',
-  textBrown: '#625C62',
+  textBrown: '#5B4E47',
   pastelPink: '#F8C8DC',
   pastelMint: '#C8E6D0',
   pastelLavender: '#DCD0F5',
@@ -32,29 +33,114 @@ const DEPT_PASTEL_CYCLE = [
 ];
 
 const DEPT_COLOR_MAP = {
+  reception: '#C8E6D0',
   hr: '#F8C8DC',
-  resources: '#FFF0B5',
-  service: '#CBE4F9',
   marketing: '#FADAC1',
   it: '#CDE7F7',
-  reception: '#C8E6D0',
-  process: '#E5D4F7',
-  qa: '#D2E5D3',
   vault: '#DCD0F5',
+  qa: '#D2E5D3',
+  service: '#CBE4F9',
+  process: '#E5D4F7',
+  resources: '#FFF0B5',
   orchestration: '#F8C8DC',
 };
 
-const KENNEY_ROLE_MODELS = {
-  'core.master': '/assets/characters/character-knight.glb',
-  'hr.talent_specialist': '/assets/characters/character-female-a.glb',
-  'resources.ledger_analyst': '/assets/characters/character-male-b.glb',
-  'service.delivery_coordinator': '/assets/characters/character-female-c.glb',
-  'marketing.research_writer': '/assets/characters/character-female-d.glb',
-  'it.artifact_worker': '/assets/characters/character-worker.glb',
-  'reception.intake_clerk': '/assets/characters/character-female-b.glb',
-  'process.workflow_auditor': '/assets/characters/character-male-d.glb',
-  'qa.verification_auditor': '/assets/characters/character-male-e.glb',
-  'vault.archive_curator': '/assets/characters/character-female-e.glb',
+/**
+ * Fixed 34m x 26m Architectural Dollhouse Cutaway Floorplan.
+ * Row North (z=-8.8): reception (-12), hr (-4), marketing (+4), it (+12)
+ * Row Center (z=0):   vault (-12), Master Hub (-4), Glass Meeting Room (+4), qa (+12)
+ * Row South (z=+8.8): service (-12), process (-4), resources (+4), Server & Ops (+12)
+ */
+export const DOLLHOUSE_ROOM_SLOTS = {
+  reception: {
+    center: [-12, 0, -8.8],
+    size: [7.2, 6.0],
+    doorFace: 'south',
+    facingYaw: 0,
+    propKind: 'reception_counter',
+  },
+  hr: {
+    center: [-4, 0, -8.8],
+    size: [7.2, 6.0],
+    doorFace: 'south',
+    facingYaw: 0,
+    propKind: 'talent_board',
+  },
+  marketing: {
+    center: [4, 0, -8.8],
+    size: [7.2, 6.0],
+    doorFace: 'south',
+    facingYaw: 0,
+    propKind: 'studio_desk',
+  },
+  it: {
+    center: [12, 0, -8.8],
+    size: [7.2, 6.0],
+    doorFace: 'south',
+    facingYaw: 0,
+    propKind: 'dev_rack',
+  },
+  vault: {
+    center: [-12, 0, 0],
+    size: [7.2, 6.6],
+    doorFace: 'ns',
+    facingYaw: Math.PI / 2,
+    propKind: 'vault_archive',
+  },
+  qa: {
+    center: [12, 0, 0],
+    size: [7.2, 6.6],
+    doorFace: 'ns',
+    facingYaw: -Math.PI / 2,
+    propKind: 'qa_bench',
+  },
+  service: {
+    center: [-12, 0, 8.8],
+    size: [7.2, 6.0],
+    doorFace: 'north',
+    facingYaw: Math.PI,
+    propKind: 'design_easel',
+  },
+  process: {
+    center: [-4, 0, 8.8],
+    size: [7.2, 6.0],
+    doorFace: 'north',
+    facingYaw: Math.PI,
+    propKind: 'kanban_wall',
+  },
+  resources: {
+    center: [4, 0, 8.8],
+    size: [7.2, 6.0],
+    doorFace: 'north',
+    facingYaw: Math.PI,
+    propKind: 'quota_console',
+  },
+};
+
+const AGENT_VISUAL_PROFILES = {
+  'core.master': { model: '/assets/characters/character-knight.glb', scale: 1.06, roleTag: 'Master' },
+  'reception.intake_clerk': { model: '/assets/characters/character-female-b.glb', scale: 0.98, roleTag: 'Intake' },
+  'reception.intake_analyst': { model: '/assets/characters/character-male-a.glb', scale: 1.0, roleTag: 'Triage' },
+  'hr.talent_specialist': { model: '/assets/characters/character-female-a.glb', scale: 0.99, roleTag: 'Talent' },
+  'hr.role_architect': { model: '/assets/characters/character-male-c.glb', scale: 1.02, roleTag: 'Risk/HR' },
+  'marketing.research_writer': { model: '/assets/characters/character-female-d.glb', scale: 1.0, roleTag: 'Research' },
+  'marketing.data_analyst': { model: '/assets/characters/character-male-f.glb', scale: 0.97, roleTag: 'Data' },
+  'marketing.copywriter': { model: '/assets/characters/character-female-f.glb', scale: 0.96, roleTag: 'Copy' },
+  'it.artifact_worker': { model: '/assets/characters/character-worker.glb', scale: 1.0, roleTag: 'Artifact' },
+  'it.frontend_engineer': { model: '/assets/characters/character-female-c.glb', scale: 0.98, roleTag: 'Frontend' },
+  'it.backend_architect': { model: '/assets/characters/character-robot.glb', scale: 1.04, roleTag: 'Backend' },
+  'service.delivery_coordinator': { model: '/assets/characters/character-female-e.glb', scale: 0.99, roleTag: 'Delivery' },
+  'service.ui_designer': { model: '/assets/characters/character-female-a.glb', scale: 0.97, roleTag: 'UI/UX' },
+  'service.doc_intelligence': { model: '/assets/characters/character-male-d.glb', scale: 1.0, roleTag: 'Doc AI' },
+  'qa.verification_auditor': { model: '/assets/characters/character-male-e.glb', scale: 1.01, roleTag: 'QA Lead' },
+  'qa.security_auditor': { model: '/assets/characters/character-knight.glb', scale: 0.98, roleTag: 'SecOps' },
+  'qa.e2e_verifier': { model: '/assets/characters/character-robot.glb', scale: 0.97, roleTag: 'E2E QA' },
+  'vault.archive_curator': { model: '/assets/characters/character-female-e.glb', scale: 1.0, roleTag: 'Archive' },
+  'vault.knowledge_curator': { model: '/assets/characters/character-male-b.glb', scale: 0.98, roleTag: 'KB AI' },
+  'process.workflow_auditor': { model: '/assets/characters/character-male-d.glb', scale: 1.0, roleTag: 'SOP' },
+  'process.retrospective_coach': { model: '/assets/characters/character-female-b.glb', scale: 0.97, roleTag: 'Retro' },
+  'resources.ledger_analyst': { model: '/assets/characters/character-male-b.glb', scale: 1.0, roleTag: 'Ledger' },
+  'resources.quota_controller': { model: '/assets/characters/character-female-d.glb', scale: 0.97, roleTag: 'Quota' },
 };
 
 const KENNEY_POOL = [
@@ -75,13 +161,21 @@ const KENNEY_POOL = [
   '/assets/characters/character-robot.glb',
 ];
 
+// Up to 3 distinct desk slots inside each 7.2m x 6.0m room so teammates never overlap
+const ROOM_DESK_OFFSETS = [
+  [-1.65, 0, -0.65],
+  [1.65, 0, -0.65],
+  [0, 0, 1.35],
+];
+
 export const VILLAGE_MC_OBJECTS = [
+  // Central Master Command Hub (x=-4, z=0)
   {
     componentId: 'mc.master_desk',
     label: 'Bàn Master',
     shortLabel: 'Master',
-    zone: 'plaza_center',
-    position: [0, 0, -1.6],
+    zone: 'master_hub',
+    position: [-4.0, 0, -0.8],
     color: '#F8C8DC',
     propKind: 'desk',
     targetRoute: '#/chat',
@@ -92,8 +186,8 @@ export const VILLAGE_MC_OBJECTS = [
     componentId: 'mc.operations_monitor',
     label: 'Màn hình trung tâm',
     shortLabel: 'Monitor',
-    zone: 'plaza_center',
-    position: [0, 0, -4.4],
+    zone: 'master_hub',
+    position: [-4.0, 0, -2.5],
     color: '#CDE7F7',
     propKind: 'screen',
     targetRoute: '#/home',
@@ -104,8 +198,8 @@ export const VILLAGE_MC_OBJECTS = [
     componentId: 'mc.global_search',
     label: 'Bảng tra cứu',
     shortLabel: 'Tra cứu',
-    zone: 'plaza_center',
-    position: [-2.8, 0, -3.5],
+    zone: 'master_hub',
+    position: [-6.1, 0, -2.0],
     color: '#FFF0B5',
     propKind: 'kiosk',
     targetRoute: '#/home',
@@ -113,83 +207,11 @@ export const VILLAGE_MC_OBJECTS = [
     drawerTab: '',
   },
   {
-    componentId: 'mc.meeting_room',
-    label: 'Bàn họp',
-    shortLabel: 'Phòng họp',
-    zone: 'meeting_gazebo',
-    position: [-4.5, 0, 3.8],
-    color: '#DCD0F5',
-    propKind: 'table_round',
-    targetRoute: '#/meetings',
-    drawerKind: 'meetings',
-    drawerTab: '',
-  },
-  {
-    componentId: 'mc.task_checklist',
-    label: 'Bảng trắng',
-    shortLabel: 'Checklist',
-    zone: 'command_east',
-    position: [5.4, 0, -2.5],
-    color: '#CDE7F7',
-    propKind: 'board',
-    targetRoute: '#/tasks?tab=checklist',
-    drawerKind: 'tasks',
-    drawerTab: 'checklist',
-  },
-  {
-    componentId: 'mc.kanban',
-    label: 'Bảng ghim công việc',
-    shortLabel: 'Kanban',
-    zone: 'command_east',
-    position: [6.8, 0, -0.3],
-    color: '#FFF0B5',
-    propKind: 'board',
-    targetRoute: '#/tasks?tab=kanban',
-    drawerKind: 'tasks',
-    drawerTab: 'kanban',
-  },
-  {
-    componentId: 'mc.task_timing',
-    label: 'Đồng hồ treo tường',
-    shortLabel: 'Timing',
-    zone: 'command_east',
-    position: [7.1, 0, 2.2],
-    color: '#FADAC1',
-    propKind: 'clock',
-    targetRoute: '#/tasks?tab=timing',
-    drawerKind: 'tasks',
-    drawerTab: 'timing',
-  },
-  {
-    componentId: 'mc.scheduler',
-    label: 'Lịch treo tường',
-    shortLabel: 'Scheduler',
-    zone: 'command_east',
-    position: [5.4, 0, 4.4],
-    color: '#C8E6D0',
-    propKind: 'board_small',
-    targetRoute: '#/tasks?tab=scheduler',
-    drawerKind: 'tasks',
-    drawerTab: 'scheduler',
-  },
-  {
-    componentId: 'mc.activity_journal',
-    label: 'Sổ nhật ký',
-    shortLabel: 'Journal',
-    zone: 'command_east',
-    position: [3.2, 0, 5.4],
-    color: '#E5D4F7',
-    propKind: 'podium',
-    targetRoute: '#/tasks?tab=journal',
-    drawerKind: 'tasks',
-    drawerTab: 'journal',
-  },
-  {
     componentId: 'mc.notifications',
     label: 'Chuông/đèn cảnh báo',
     shortLabel: 'Thông báo',
-    zone: 'plaza_south',
-    position: [-1.4, 0, 5.4],
+    zone: 'master_hub',
+    position: [-6.1, 0, 1.8],
     color: '#FFF0B5',
     propKind: 'bell_post',
     targetRoute: '#/approvals?tab=notifications',
@@ -200,20 +222,98 @@ export const VILLAGE_MC_OBJECTS = [
     componentId: 'mc.action_inbox',
     label: 'Khay thư',
     shortLabel: 'Action Inbox',
-    zone: 'plaza_south',
-    position: [1.0, 0, 5.4],
+    zone: 'master_hub',
+    position: [-1.9, 0, 1.8],
     color: '#F8C8DC',
     propKind: 'mailbox',
     targetRoute: '#/approvals?tab=inbox',
     drawerKind: 'approvals',
     drawerTab: 'inbox',
   },
+
+  // Frosted Glass Meeting Room & Command Wall (x=+4, z=0)
+  {
+    componentId: 'mc.meeting_room',
+    label: 'Bàn họp',
+    shortLabel: 'Phòng họp',
+    zone: 'meeting_glass',
+    position: [4.0, 0, 0.2],
+    color: '#DCD0F5',
+    propKind: 'table_round',
+    targetRoute: '#/meetings',
+    drawerKind: 'meetings',
+    drawerTab: '',
+  },
+  {
+    componentId: 'mc.task_checklist',
+    label: 'Bảng trắng',
+    shortLabel: 'Checklist',
+    zone: 'meeting_glass',
+    position: [2.2, 0, -2.2],
+    color: '#CDE7F7',
+    propKind: 'board',
+    targetRoute: '#/tasks?tab=checklist',
+    drawerKind: 'tasks',
+    drawerTab: 'checklist',
+  },
+  {
+    componentId: 'mc.kanban',
+    label: 'Bảng ghim công việc',
+    shortLabel: 'Kanban',
+    zone: 'meeting_glass',
+    position: [5.8, 0, -2.2],
+    color: '#FFF0B5',
+    propKind: 'board',
+    targetRoute: '#/tasks?tab=kanban',
+    drawerKind: 'tasks',
+    drawerTab: 'kanban',
+  },
+
+  // Process & Timing Wing (x=-4, z=+8.8)
+  {
+    componentId: 'mc.task_timing',
+    label: 'Đồng hồ treo tường',
+    shortLabel: 'Timing',
+    zone: 'resources_bay',
+    position: [2.1, 0, 6.8],
+    color: '#FADAC1',
+    propKind: 'clock',
+    targetRoute: '#/tasks?tab=timing',
+    drawerKind: 'tasks',
+    drawerTab: 'timing',
+  },
+  {
+    componentId: 'mc.scheduler',
+    label: 'Lịch treo tường',
+    shortLabel: 'Scheduler',
+    zone: 'process_bay',
+    position: [-5.9, 0, 6.8],
+    color: '#C8E6D0',
+    propKind: 'board_small',
+    targetRoute: '#/tasks?tab=scheduler',
+    drawerKind: 'tasks',
+    drawerTab: 'scheduler',
+  },
+  {
+    componentId: 'mc.activity_journal',
+    label: 'Sổ nhật ký',
+    shortLabel: 'Journal',
+    zone: 'process_bay',
+    position: [-2.1, 0, 6.8],
+    color: '#E5D4F7',
+    propKind: 'podium',
+    targetRoute: '#/tasks?tab=journal',
+    drawerKind: 'tasks',
+    drawerTab: 'journal',
+  },
+
+  // QA & Vault West Wing (x=+12, z=0 and x=-12, z=0)
   {
     componentId: 'mc.qa_station',
     label: 'Bàn kiểm định',
     shortLabel: 'QA Station',
-    zone: 'vault_west',
-    position: [-7.2, 0, 1.5],
+    zone: 'qa_room',
+    position: [12.0, 0, -2.0],
     color: '#D2E5D3',
     propKind: 'desk_qa',
     targetRoute: '#/vault?tab=qa',
@@ -224,8 +324,8 @@ export const VILLAGE_MC_OBJECTS = [
     componentId: 'mc.artifact_cabinet',
     label: 'Tủ hồ sơ',
     shortLabel: 'Vault',
-    zone: 'vault_west',
-    position: [-7.4, 0, -1.2],
+    zone: 'vault_room',
+    position: [-14.0, 0, -1.8],
     color: '#DCD0F5',
     propKind: 'cabinet',
     targetRoute: '#/vault?tab=cabinet',
@@ -236,8 +336,8 @@ export const VILLAGE_MC_OBJECTS = [
     componentId: 'mc.comparison_board',
     label: 'Bảng đối chiếu',
     shortLabel: 'Đối chiếu',
-    zone: 'vault_west',
-    position: [-6.1, 0, -3.7],
+    zone: 'vault_room',
+    position: [-10.0, 0, -1.8],
     color: '#CDE7F7',
     propKind: 'board',
     targetRoute: '#/vault?tab=compare',
@@ -248,20 +348,22 @@ export const VILLAGE_MC_OBJECTS = [
     componentId: 'mc.trash_restore',
     label: 'Thùng rác',
     shortLabel: 'Thùng rác',
-    zone: 'vault_west',
-    position: [-8.9, 0, -0.1],
+    zone: 'vault_room',
+    position: [-14.0, 0, 1.9],
     color: '#FADAC1',
     propKind: 'bin',
     targetRoute: '#/vault?tab=trash',
     drawerKind: 'vault',
     drawerTab: 'trash',
   },
+
+  // Resources & South-East Server/Ops Wing (x=+4/+12, z=+8.8)
   {
     componentId: 'mc.usage_cost',
     label: 'Màn hình thống kê',
     shortLabel: 'Usage & Cost',
-    zone: 'server_north',
-    position: [3.2, 0, -5.2],
+    zone: 'resources_bay',
+    position: [5.9, 0, 6.8],
     color: '#FFF0B5',
     propKind: 'screen',
     targetRoute: '#/resources?tab=usage',
@@ -272,8 +374,8 @@ export const VILLAGE_MC_OBJECTS = [
     componentId: 'mc.engine_status',
     label: 'Tủ máy chủ',
     shortLabel: 'Engine',
-    zone: 'server_north',
-    position: [5.4, 0, -5.2],
+    zone: 'ops_station',
+    position: [10.3, 0, 8.8],
     color: '#CBE4F9',
     propKind: 'server_rack',
     targetRoute: '#/resources?tab=engines',
@@ -284,8 +386,8 @@ export const VILLAGE_MC_OBJECTS = [
     componentId: 'mc.provider_manager',
     label: 'Bảng cấu hình',
     shortLabel: 'BYOK & Cài đặt',
-    zone: 'server_north',
-    position: [-4.2, 0, -5.3],
+    zone: 'ops_station',
+    position: [13.7, 0, 8.8],
     color: '#E5D4F7',
     propKind: 'kiosk',
     targetRoute: '#/resources?tab=providers',
@@ -297,18 +399,15 @@ export const VILLAGE_MC_OBJECTS = [
 export function computeDepartmentLayout(departments = []) {
   const list = Array.isArray(departments) ? departments : [];
   if (list.length === 0) return [];
-  const count = list.length;
-  const radius = count > 8 ? 19.5 : 17.5;
-  // Distribute in a welcoming 290-degree village ring leaving front vista open (+Z)
-  const startAngle = Math.PI * 0.72;
-  const arcSpan = Math.PI * 1.56;
 
   return list.map((dept, index) => {
-    const t = count === 1 ? 0.5 : index / (count - 1);
-    const angle = startAngle + t * arcSpan;
-    const x = Math.cos(angle) * radius;
-    const z = Math.sin(angle) * radius;
-    const facingYaw = Math.atan2(-x, -z);
+    const slot = DOLLHOUSE_ROOM_SLOTS[dept.department_id] || {
+      center: [-12 + (index % 4) * 8, 0, 8.8],
+      size: [7.2, 6.0],
+      doorFace: 'north',
+      facingYaw: 0,
+      propKind: 'studio_desk',
+    };
     const color = DEPT_COLOR_MAP[dept.department_id] || DEPT_PASTEL_CYCLE[index % DEPT_PASTEL_CYCLE.length];
     return {
       department_id: dept.department_id,
@@ -317,24 +416,27 @@ export function computeDepartmentLayout(departments = []) {
       status: dept.status || 'ACTIVE',
       agent_ids: dept.agent_ids || [],
       index,
-      angle,
-      position: [x, 0, z],
-      facingYaw,
+      position: [...slot.center],
+      size: [...slot.size],
+      doorFace: slot.doorFace,
+      facingYaw: slot.facingYaw,
+      propKind: slot.propKind,
       color,
-      walkwayMidpoint: [x * 0.54, 0.03, z * 0.54],
-      walkwayLength: Math.max(2, radius - 10.2),
     };
   });
 }
 
 export function resolveCharacterVisual(agent, index = 0) {
   const id = agent?.agent_id || `agent_${index}`;
-  const modelUrl = KENNEY_ROLE_MODELS[id] || KENNEY_POOL[index % KENNEY_POOL.length];
+  const profile = AGENT_VISUAL_PROFILES[id];
+  const modelUrl = profile?.model || KENNEY_POOL[index % KENNEY_POOL.length];
   const deptColor = DEPT_COLOR_MAP[agent?.department] || DEPT_PASTEL_CYCLE[index % DEPT_PASTEL_CYCLE.length];
   const isMaster = id === 'core.master' || agent?.system_role === 'orchestrator';
   return {
     agentId: id,
     modelUrl,
+    scale: profile?.scale || 1.0,
+    roleTag: profile?.roleTag || agent?.department || 'Worker',
     accentColor: deptColor,
     isMaster,
     badgeColor: isMaster ? '#F59E0B' : deptColor,
@@ -400,27 +502,28 @@ export function deriveVillageWorldState({
       stateLabel = 'Đang điều phối';
     }
 
-    // Compute real world anchor based on department cottage or Plaza/Meeting Gazebo
-    let anchor = [1.4, 0, -1.6];
+    // Assign exact Dollhouse coordinates inside Master Hub, Meeting Table, or Room Desk slot
+    let anchor = [-4.0, 0, 0.75];
     let yaw = 0;
     if (villageState === 'IN_MEETING') {
       const seatIndex = Array.from(meetingParticipantIds).indexOf(ag.agent_id);
       const seatAngle = (seatIndex / Math.max(1, meetingParticipantIds.size)) * Math.PI * 2;
-      anchor = [-4.5 + Math.cos(seatAngle) * 1.45, 0, 3.8 + Math.sin(seatAngle) * 1.45];
-      yaw = Math.atan2(-4.5 - anchor[0], 3.8 - anchor[2]);
+      anchor = [4.0 + Math.cos(seatAngle) * 1.55, 0, 0.2 + Math.sin(seatAngle) * 1.55];
+      yaw = Math.atan2(4.0 - anchor[0], 0.2 - anchor[2]);
     } else if (visual.isMaster) {
-      anchor = [0.1, 0, -0.5];
-      yaw = 0;
+      anchor = [-4.0, 0, 0.65];
+      yaw = Math.PI;
     } else {
       const dLayout = deptLayoutMap.get(ag.department);
       if (dLayout) {
         const siblings = agentsByDept.get(ag.department) || [];
         const localIdx = siblings.length;
-        const offsetX = (localIdx % 2 === 0 ? -1.1 : 1.1) * (Math.floor(localIdx / 2) + 1) * 0.85;
+        const slotOff = ROOM_DESK_OFFSETS[localIdx % ROOM_DESK_OFFSETS.length];
+        const ringExtra = Math.floor(localIdx / ROOM_DESK_OFFSETS.length) * 0.55;
         anchor = [
-          dLayout.position[0] + Math.cos(dLayout.facingYaw) * offsetX,
+          dLayout.position[0] + slotOff[0] + ringExtra,
           0,
-          dLayout.position[2] - Math.sin(dLayout.facingYaw) * offsetX,
+          dLayout.position[2] + slotOff[2],
         ];
         yaw = dLayout.facingYaw;
       }

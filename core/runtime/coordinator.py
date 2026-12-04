@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -55,18 +56,29 @@ from core.orchestration.handoff_models import (
     HandoffCreateRequest,
     HandoffDeliveryRequest,
 )
-from core.orchestration.meeting_models import MasterDeliveryCompileRequest
+from core.orchestration.meeting_models import (
+    MasterDecisionRequest,
+    MasterDeliveryCompileRequest,
+    MeetingComplexitySignal,
+    MeetingOpenRequest,
+    MeetingTurnRequest,
+)
 from core.orchestration.planning import MasterPlanningService
 from core.orchestration.planning_models import (
     PlanApprovalRequiredError,
     PlanRoutingProposal,
     PlanStepSpec,
+    PlanningError,
     StructuredUserBrief,
 )
 from core.orchestration.team_builder import DynamicTeamBuilderService
 from core.orchestration.team_models import TeamBuildRequest
 from core.orchestration.worker_session_models import WorkerExecutionRequest
-from core.orchestration.worker_sessions import WorkerSessionLifecycleService
+from core.orchestration.worker_sessions import (
+    PreparedWorkerStep,
+    WorkerExecutionOutcome,
+    WorkerSessionLifecycleService,
+)
 from core.runtime.container_contracts import ApplicationConfig
 from core.runtime.error_policy import classify_runtime_error
 from core.runtime.pipeline import (
@@ -162,6 +174,7 @@ class ApplicationCoordinator:
         cleanup_service: PostTaskCleanupService,
         process_reconciler: ProcessLearningReconciler | None = None,
         provider_manager: ProviderManagementService | None = None,
+        meeting_coordinator: Any = None,
         runtime_id: str = "ai_village.unified_v1",
     ) -> None:
         """Bind Coordinator exclusively through injected ports and domain services."""
@@ -192,10 +205,12 @@ class ApplicationCoordinator:
         self._cleanup = cleanup_service
         self._process_reconciler = process_reconciler
         self._providers = provider_manager
+        self._meeting_coordinator = meeting_coordinator
         self._runtime_id = runtime_id
 
         self._handle_lock = threading.Lock()
-        self._active_handles: dict[str, CoordinatorOwnedHandle] = {}
+        self._active_handles: dict[str, dict[str, CoordinatorOwnedHandle]] = {}
+        self._active_run_cancel_events: dict[str, threading.Event] = {}
         self._active_leases: dict[str, tuple[str, str, int]] = {}
         self._ts_lock = threading.Lock()
         self._last_ts: datetime | None = None
@@ -644,16 +659,48 @@ class ApplicationCoordinator:
         )
 
         try:
-            plan_out = self._planning.create_plan(
-                brief=brief,
-                auth_context=request.auth_context,
-                timestamp=plan_ts,
-                steps=step_specs,
-                routing_proposal=routing,
-                planning_source="operator_supplied" if step_specs else "deterministic_planner",
-                approval_id=request.approval_id,
-                correlation_id=corr_id,
-            )
+            plan_out = None
+            if not step_specs and request.auto_plan:
+                try:
+                    eng_plan = self._planning.create_plan_with_engine(
+                        brief=brief,
+                        auth_context=request.auth_context,
+                        timestamp=plan_ts,
+                        workspace_path=self._config.workspace_root,
+                        require_explicit_outputs=False,
+                        timeout_seconds=max(request.timeout_seconds, 120.0),
+                        approval_id=request.approval_id,
+                        correlation_id=corr_id,
+                    )
+                    if eng_plan.outcome_status == "PLAN_READY" and eng_plan.stored_plan is not None:
+                        plan_out = eng_plan
+                    else:
+                        logger.warning(
+                            "Engine auto-plan returned %s for task '%s' (%s); falling back to deterministic planner.",
+                            eng_plan.outcome_status,
+                            task.task_id,
+                            eng_plan.error_detail or eng_plan.governance_reason or "unavailable",
+                        )
+                except PlanApprovalRequiredError:
+                    raise
+                except (PlanningError, ValueError, RuntimeError, OSError) as exc:
+                    logger.warning(
+                        "Engine auto-plan raised %s for task '%s'; falling back to deterministic planner.",
+                        exc,
+                        task.task_id,
+                    )
+
+            if plan_out is None:
+                plan_out = self._planning.create_plan(
+                    brief=brief,
+                    auth_context=request.auth_context,
+                    timestamp=plan_ts,
+                    steps=step_specs,
+                    routing_proposal=routing,
+                    planning_source="operator_supplied" if step_specs else "deterministic_planner",
+                    approval_id=request.approval_id,
+                    correlation_id=corr_id,
+                )
         except PlanApprovalRequiredError as exc:
             return (
                 None,
@@ -858,7 +905,10 @@ class ApplicationCoordinator:
         task_ws = (self._config.workspace_root / task.task_id).resolve()
         task_ws.mkdir(parents=True, exist_ok=True)
         for out_rel in step.expected_outputs[:4]:
-            clean_rel = validate_safe_relative_path(out_rel, "expected_outputs")
+            clean_rel = validate_safe_relative_path(
+                out_rel.replace("{task_id}", task.task_id),
+                "expected_outputs",
+            )
             disk_candidate = self._config.workspace_root / clean_rel
             if disk_candidate.is_file():
                 content_bytes = disk_candidate.read_bytes()
@@ -989,6 +1039,170 @@ class ApplicationCoordinator:
             )
             handoff_ids.append(acked.handoff.handoff_id)
         return packages, handoff_ids
+
+    def _maybe_run_auto_review_meeting(
+        self,
+        *,
+        task: Task,
+        run: Run,
+        plan: Any,
+        team_proposal: Any,
+        step_order: list[str],
+        step_agent_map: dict[str, str],
+        step_producers: dict[str, tuple[str, str, list[str]]],
+        produced_artifacts: list[tuple[str, str]],
+        lease: Any,
+        request: PipelineExecutionRequest,
+        corr_id: str,
+    ) -> Any:
+        """Convene a 1-round Master synthesis meeting across multi-step/multi-agent deliverables."""
+        if self._meeting_coordinator is None or not request.auto_meeting:
+            return lease
+
+        distinct_workers = list(dict.fromkeys(step_agent_map[sid] for sid in step_order if sid in step_agent_map))
+        if len(step_order) < 2 and len(distinct_workers) < 2:
+            return lease
+
+        collab_repo = getattr(self._meeting_coordinator, "_repo", None)
+        if collab_repo is not None:
+            existing_mtgs = collab_repo.list_meetings(task_id=task.task_id)
+            if any(m.meeting.run_id == run.run_id for m in existing_mtgs):
+                return lease
+
+        try:
+            lease = self._scheduler.renew_lease_heartbeat(
+                LeaseHeartbeatRequest(
+                    lease_id=lease.lease_id,
+                    owner_token=lease.owner_token,
+                    expected_fencing_token=lease.fencing_token,
+                    extend_ttl_seconds=request.lease_ttl_seconds,
+                    timestamp=self._next_ts(),
+                ),
+                auth_context=request.auth_context,
+            )
+        except Exception as exc:
+            logger.debug("Pre-meeting lease heartbeat note for run '%s': %s", run.run_id, exc)
+
+        master_auth = TrustedAuthContext(
+            actor_id="core.master",
+            actor_kind="master_agent",
+            auth_source="application_boundary",
+            authenticated=True,
+            allowed_actions=[
+                "meeting.convene",
+                "meeting.participate",
+                "meeting.decide",
+            ],
+            assigned_task_ids=[task.task_id],
+        )
+
+        try:
+            eval_ts = self._next_ts()
+            necessity = self._meeting_coordinator.evaluate_meeting_necessity(
+                signals=MeetingComplexitySignal(
+                    task_id=task.task_id,
+                    run_id=run.run_id,
+                    step_count=len(step_order),
+                    has_cross_step_conflict=(len(distinct_workers) >= 2),
+                    involved_step_ids=list(step_order),
+                    reason=f"Cross-step synthesis across {len(step_order)} step(s) and {len(distinct_workers)} agent(s).",
+                ),
+                team_proposal_id=team_proposal.proposal_id,
+                actor_id="core.master",
+                actor_kind="master_agent",
+                auth_context=master_auth,
+                timestamp=eval_ts,
+                correlation_id=corr_id,
+            )
+            if not necessity.meeting_required:
+                return lease
+
+            participants = ["core.master"] + [aid for aid in distinct_workers if aid != "core.master"]
+            open_ts = self._next_ts(floor=eval_ts)
+            opened = self._meeting_coordinator.open_meeting(
+                MeetingOpenRequest(
+                    task_id=task.task_id,
+                    run_id=run.run_id,
+                    plan_id=plan.plan_id,
+                    team_proposal_id=team_proposal.proposal_id,
+                    agenda=f"Đồng bộ và chốt kết quả liên phòng ban cho {task.title}",
+                    participant_agent_ids=participants,
+                    max_rounds=2,
+                    auth_context=master_auth,
+                    timestamp=open_ts,
+                    correlation_id=corr_id,
+                )
+            )
+            meeting_id = opened.meeting.meeting_id
+            cur_ts = open_ts
+
+            for sid in step_order:
+                producer = step_producers.get(sid)
+                if producer is None:
+                    continue
+                worker_id, _sess_id, art_ids = producer
+                worker_auth = TrustedAuthContext(
+                    actor_id=worker_id,
+                    actor_kind="worker_agent",
+                    auth_source="application_boundary",
+                    authenticated=True,
+                    allowed_actions=["meeting.participate"],
+                    assigned_task_ids=[task.task_id],
+                )
+                cur_ts = self._next_ts(floor=cur_ts)
+                art_label = ", ".join(art_ids) if art_ids else "no binary artifacts"
+                self._meeting_coordinator.submit_turn(
+                    MeetingTurnRequest(
+                        meeting_id=meeting_id,
+                        round_number=1,
+                        speaker_id=worker_id,
+                        turn_kind="PROPOSAL",
+                        statement=f"Step '{sid}' completed cleanly; produced outputs: {art_label}.",
+                        evidence_references=list(art_ids),
+                        auth_context=worker_auth,
+                        timestamp=cur_ts,
+                        correlation_id=corr_id,
+                    )
+                )
+
+            all_art_ids = [aid for aid, _ in produced_artifacts]
+            dec_ts = self._next_ts(floor=cur_ts)
+            self._meeting_coordinator.record_master_decision(
+                MasterDecisionRequest(
+                    meeting_id=meeting_id,
+                    task_id=task.task_id,
+                    run_id=run.run_id,
+                    chosen_option="Consolidate verified step deliverables for QA & Vault archival",
+                    decision_summary=(
+                        f"Merged {len(step_order)} step(s) across {len(distinct_workers)} agent(s); "
+                        f"ready for independent QA gate."
+                    ),
+                    user_visible_rationale="All planned wave outputs are traceable to real session artifacts.",
+                    evidence_references=all_art_ids or [f"run:{run.run_id}"],
+                    action_items=[f"Verify {len(all_art_ids)} artifact(s) in QA before delivery"],
+                    auth_context=master_auth,
+                    timestamp=dec_ts,
+                    correlation_id=corr_id,
+                )
+            )
+        except Exception as exc:
+            logger.warning("Auto-review meeting skipped safely for task '%s': %s", task.task_id, exc)
+
+        try:
+            lease = self._scheduler.renew_lease_heartbeat(
+                LeaseHeartbeatRequest(
+                    lease_id=lease.lease_id,
+                    owner_token=lease.owner_token,
+                    expected_fencing_token=lease.fencing_token,
+                    extend_ttl_seconds=request.lease_ttl_seconds,
+                    timestamp=self._next_ts(),
+                ),
+                auth_context=request.auth_context,
+            )
+        except Exception as exc:
+            logger.debug("Post-meeting lease heartbeat note for run '%s': %s", run.run_id, exc)
+
+        return lease
 
     def _finalize_and_cleanup(
         self,
@@ -1403,18 +1617,18 @@ class ApplicationCoordinator:
             self._active_leases[pending_run.run_id] = (lease.lease_id, lease.owner_token, lease.fencing_token)
 
         # Step 8: Atomic Resource Budget Pre-Check & Reservation BEFORE Step 10/11
-        step_costs = [
-            step_input_by_id[sid].estimated_cost_usd
-            for sid in step_order
-            if sid in step_input_by_id and step_input_by_id[sid].estimated_cost_usd is not None
-        ]
-        total_est_cost = sum(step_costs) if step_costs else request.estimated_cost_usd
-        step_tokens = [
-            step_input_by_id[sid].estimated_tokens
-            for sid in step_order
-            if sid in step_input_by_id and step_input_by_id[sid].estimated_tokens is not None
-        ]
-        total_est_tokens = sum(step_tokens) if step_tokens else request.estimated_tokens
+        step_costs: list[float] = []
+        step_tokens: list[int] = []
+        for sid in step_order:
+            cfg = step_input_by_id.get(sid)
+            c_val = cfg.estimated_cost_usd if cfg is not None and cfg.estimated_cost_usd is not None else request.estimated_cost_usd
+            t_val = cfg.estimated_tokens if cfg is not None and cfg.estimated_tokens is not None else request.estimated_tokens
+            if c_val is not None:
+                step_costs.append(c_val)
+            if t_val is not None:
+                step_tokens.append(t_val)
+        total_est_cost = sum(step_costs) if step_costs else None
+        total_est_tokens = sum(step_tokens) if step_tokens else None
 
         budget_out = self._resources.reserve_execution_budget(
             BudgetReservationRequest(
@@ -1519,13 +1733,16 @@ class ApplicationCoordinator:
                 correlation_id=corr_id,
             )
 
-        # Steps 10-13: Per-step preflight -> Start -> Engine -> Immediate usage -> Handoff
+        # Steps 10-13: 3-Phase Wave Execution -> Engine -> Immediate usage -> Handoff
+        run_cancel_event = threading.Event()
         owned_handle = CoordinatorOwnedHandle(
             execution_id=f"exec-{pending_run.run_id}",
             owner_token=lease.owner_token,
+            cancel_event=run_cancel_event,
         )
         with self._handle_lock:
-            self._active_handles[pending_run.run_id] = owned_handle
+            self._active_run_cancel_events[pending_run.run_id] = run_cancel_event
+            self._active_handles[pending_run.run_id] = {"__run__": owned_handle}
 
         step_summaries: list[PipelineStepSummary] = []
         step_producers: dict[str, tuple[str, str, list[str]]] = {}
@@ -1578,315 +1795,399 @@ class ApplicationCoordinator:
         target_run_status = "SUCCEEDED"
         failure_retryable = False
 
+        wave_layers = applied_plan.plan.topological_layers()
+        step_idx_by_id = {sid: pos for pos, sid in enumerate(step_order)}
+
         try:
-            for idx, step_id in enumerate(step_order):
-                if step_id in completed_step_ids:
+            for layer_steps in wave_layers:
+                if failure_code is not None:
+                    break
+                pending_wave = [s for s in layer_steps if s.step_id not in completed_step_ids]
+                if not pending_wave:
                     continue
-                if owned_handle.cancel_event.is_set():
-                    target_task_status = "CANCELLED"
-                    target_run_status = "CANCELLED"
-                    failure_code = "CANCEL_CONFIRMED"
-                    failure_msg = "Execution cancelled between steps."
-                    break
 
-                live_task = self._tasks.get_task(task.task_id)
-                if live_task is not None and live_task.status in {"BLOCKED", "CANCELLED", "WAITING_APPROVAL"}:
-                    target_task_status = live_task.status
-                    target_run_status = "CANCELLED" if live_task.status == "CANCELLED" else "FAILED"
-                    failure_code = "INTERRUPTED_BY_OPERATOR"
-                    failure_msg = f"Execution paused or stopped ({live_task.status})."
-                    break
+                attempt_map: dict[str, int] = {s.step_id: 0 for s in pending_wave}
+                wave_queue = list(pending_wave)
 
-                plan_step = step_by_id[step_id]
-                step_cfg = step_input_by_id.get(step_id)
-                agent_id = step_agent_map[step_id]
-                step_safe_retry = step_cfg.safe_retry if step_cfg is not None else request.safe_retry
-                step_timeout = (
-                    step_cfg.timeout_seconds
-                    if step_cfg is not None and step_cfg.timeout_seconds is not None
-                    else request.timeout_seconds
-                )
+                while wave_queue and failure_code is None:
+                    if run_cancel_event.is_set() or owned_handle.cancel_event.is_set():
+                        target_task_status = "CANCELLED"
+                        target_run_status = "CANCELLED"
+                        failure_code = "CANCEL_CONFIRMED"
+                        failure_msg = "Execution cancelled between steps."
+                        break
 
-                step_ts = self._next_ts()
-                valid_lease, valid_code = self._scheduler.validate_lease_fencing(
-                    lease_id=lease.lease_id,
-                    now=step_ts,
-                    task_id=task.task_id,
-                    run_id=pending_run.run_id,
-                    owner_token=lease.owner_token,
-                    expected_fencing_token=lease.fencing_token,
-                )
-                if not valid_lease:
-                    target_task_status = "BLOCKED"
-                    target_run_status = "FAILED"
-                    failure_code = valid_code
-                    failure_msg = f"Lease fencing validation failed before step '{step_id}': {valid_code}."
-                    break
+                    live_task = self._tasks.get_task(task.task_id)
+                    if live_task is not None and live_task.status in {"BLOCKED", "CANCELLED", "WAITING_APPROVAL"}:
+                        target_task_status = live_task.status
+                        target_run_status = "CANCELLED" if live_task.status == "CANCELLED" else "FAILED"
+                        failure_code = "INTERRUPTED_BY_OPERATOR"
+                        failure_msg = f"Execution paused or stopped ({live_task.status})."
+                        break
 
-                handoff_pkgs, acked_handoff_ids = self._run_step_handoffs(
-                    task=task,
-                    run=pending_run,
-                    plan=applied_plan,
-                    step=plan_step,
-                    target_agent_id=agent_id,
-                    step_producers=step_producers,
-                    auth_context=request.auth_context,
-                    corr_id=corr_id,
-                    timestamp=step_ts,
-                )
-
-                ws_scope = _resolve_step_workspace_scope(task.task_id, plan_step)
-                expanded_outputs = {
-                    out.replace("{task_id}", task.task_id).strip().lstrip("./").replace("\\", "/")
-                    for out in plan_step.expected_outputs
-                }
-                raw_scope_path = self._config.workspace_root / ws_scope
-                scope_dir = raw_scope_path.parent if ws_scope in expanded_outputs else raw_scope_path
-                scope_dir.mkdir(parents=True, exist_ok=True)
-                (self._config.workspace_root / "workspace" / task.task_id / "outputs").mkdir(
-                    parents=True, exist_ok=True
-                )
-
-                worker_req = WorkerExecutionRequest(
-                    task_id=task.task_id,
-                    plan_id=applied_plan.plan_id,
-                    team_proposal_id=team_proposal.proposal_id,
-                    step_id=step_id,
-                    agent_id=agent_id,
-                    actor_id=request.auth_context.actor_id,
-                    actor_kind=_to_transition_actor_kind(request.auth_context.actor_kind),
-                    auth_context=request.auth_context,
-                    workspace_root=str(self._config.workspace_root),
-                    workspace_scope=ws_scope,
-                    timestamp=step_ts,
-                    run_id=pending_run.run_id,
-                    provider_id=request.provider_id,
-                    connection_id=request.connection_id,
-                    model_id=request.model_id,
-                    timeout_seconds=step_timeout,
-                    idempotency_key=f"step:{pending_run.run_id}:{step_id}",
-                    correlation_id=corr_id,
-                    approval_id=request.approval_id if idx == 0 else None,
-                    handoff_ids=acked_handoff_ids,
-                    require_acknowledged_handoffs=bool(acked_handoff_ids),
-                    expected_artifacts=list(plan_step.expected_outputs),
-                    lease_id=lease.lease_id,
-                    lease_owner_token=lease.owner_token,
-                    lease_fencing_token=lease.fencing_token,
-                    estimated_cost_usd=(step_cfg.estimated_cost_usd if step_cfg else request.estimated_cost_usd),
-                    estimated_tokens=(step_cfg.estimated_tokens if step_cfg else request.estimated_tokens),
-                    requested_quota_units=(
-                        step_cfg.requested_quota_units if step_cfg else request.requested_quota_units
-                    ),
-                )
-
-                preflight = self._worker_sessions.run_execution_preflight(worker_req)
-                if not preflight.allowed:
-                    blocked_code = (
-                        preflight.blocking_codes[0]
-                        if preflight.blocking_codes
-                        else "WORKER_PREFLIGHT_BLOCKED"
-                    )
-                    failed_msgs = [c.message for c in preflight.checks if not c.passed]
-                    blocked_msg = "; ".join(failed_msgs) or f"Worker preflight blocked ({blocked_code})."
-                    cls_err = classify_runtime_error(error_code=blocked_code, message=blocked_msg)
-                    target_task_status = cls_err.target_task_status
-                    target_run_status = cls_err.target_run_status
-                    failure_code = cls_err.error_code
-                    failure_msg = cls_err.safe_message
-                    break
-
-                if not run_started:
-                    stored_t = self._tasks.get_stored_task(task.task_id)
-                    stored_r = self._runs.get_stored_run(pending_run.run_id)
-                    assert stored_t is not None and stored_r is not None
-                    start_ts = self._next_ts(floor=step_ts)
-                    self._workflow.apply_paired_transition(
-                        "start",
-                        task.task_id,
-                        pending_run.run_id,
-                        TransitionContext(
-                            actor_id=request.auth_context.actor_id,
-                            actor_kind=_to_transition_actor_kind(request.auth_context.actor_kind),
-                            timestamp=start_ts,
-                            reason=f"Starting unified runtime run '{pending_run.run_id}'.",
-                            execution_evidence=ExecutionEvidence(
-                                source="core_runtime",
-                                run_id=pending_run.run_id,
-                                invocation_id=inv_id,
-                                reason="Preflight passed; starting Run execution.",
-                            ),
-                            correlation_id=corr_id,
-                        ),
-                        expected_task_version=stored_t.version,
-                        expected_run_version=stored_r.version,
-                    )
-                    lease = self._scheduler.confirm_execution_started(
-                        ExecutionStartConfirmRequest(
-                            lease_id=lease.lease_id,
-                            owner_token=lease.owner_token,
-                            run_id=pending_run.run_id,
-                            expected_record_version=lease.record_version,
-                            timestamp=self._next_ts(floor=start_ts),
-                        ),
-                        auth_context=request.auth_context,
-                    )
-                    run_started = True
-
-                step_succeeded = False
-                for attempt in range(request.max_retries + 1):
-                    att_ts = self._next_ts()
-                    att_req = (
-                        worker_req.model_copy(update={"timestamp": att_ts})
-                        if attempt == 0
-                        else worker_req.model_copy(
-                            update={
-                                "idempotency_key": f"step:{pending_run.run_id}:{step_id}:att{attempt}",
-                                "timestamp": att_ts,
-                                "approval_id": None,
-                            }
-                        )
-                    )
-                    with self._handle_lock:
-                        prev_handle = self._active_handles.get(pending_run.run_id)
-                        if prev_handle is not None and prev_handle.cancel_event.is_set():
-                            target_task_status = "CANCELLED"
-                            target_run_status = "CANCELLED"
-                            failure_code = "CANCEL_CONFIRMED"
-                            failure_msg = "Execution cancelled before step attempt."
-                            break
-                        step_handle = CoordinatorOwnedHandle(
-                            execution_id=f"exec-{pending_run.run_id}-s{idx}-a{attempt}",
-                            owner_token=lease.owner_token,
-                        )
-                        self._active_handles[pending_run.run_id] = step_handle
-                        owned_handle = step_handle
-                    try:
-                        outcome = self._worker_sessions.execute_worker_step(
-                            att_req,
-                            execution_handle=step_handle,
-                            handoff_packages=handoff_pkgs,
-                        )
-                    finally:
-                        step_handle.mark_finished()
-                    usage_ts = self._next_ts(floor=att_ts)
-                    ledger_id = self._record_step_usage_immediately(
-                        task=task,
-                        run=pending_run,
-                        step_id=step_id,
-                        agent_id=agent_id,
-                        session_id=outcome.session_id,
-                        request=request,
-                        outcome=outcome,
-                        attempt=attempt,
-                        timestamp=usage_ts,
-                    )
-                    if ledger_id is not None:
-                        last_ledger_id = ledger_id
-
-                    # Re-check lease fencing BEFORE persisting step outputs
-                    still_valid, post_code = self._scheduler.validate_lease_fencing(
+                    pass_ts = self._next_ts()
+                    valid_lease, valid_code = self._scheduler.validate_lease_fencing(
                         lease_id=lease.lease_id,
-                        now=self._next_ts(floor=usage_ts),
+                        now=pass_ts,
                         task_id=task.task_id,
                         run_id=pending_run.run_id,
                         owner_token=lease.owner_token,
                         expected_fencing_token=lease.fencing_token,
                     )
-                    if not still_valid:
+                    if not valid_lease:
                         target_task_status = "BLOCKED"
                         target_run_status = "FAILED"
-                        failure_code = post_code
-                        failure_msg = f"Lease invalidated during step '{step_id}': {post_code}."
+                        failure_code = valid_code
+                        failure_msg = (
+                            f"Lease fencing validation failed before step '{wave_queue[0].step_id}': {valid_code}."
+                        )
                         break
 
-                    try:
-                        lease = self._scheduler.renew_lease_heartbeat(
-                            LeaseHeartbeatRequest(
-                                lease_id=lease.lease_id,
-                                owner_token=lease.owner_token,
-                                expected_fencing_token=lease.fencing_token,
-                                extend_ttl_seconds=request.lease_ttl_seconds,
-                                timestamp=self._next_ts(floor=usage_ts),
-                            ),
-                            auth_context=request.auth_context,
+                    # Phase 1 (Main Thread): Preflight, Handoffs, Start transition, and Session Prep
+                    prepared_batch: list[tuple[PlanStepSpec, str, list[str], WorkerExecutionRequest, PreparedWorkerStep | None, WorkerExecutionOutcome | None, CoordinatorOwnedHandle, int, datetime]] = []
+                    for plan_step in wave_queue:
+                        step_id = plan_step.step_id
+                        idx = step_idx_by_id[step_id]
+                        attempt = attempt_map[step_id]
+                        step_cfg = step_input_by_id.get(step_id)
+                        agent_id = step_agent_map[step_id]
+                        step_timeout = (
+                            step_cfg.timeout_seconds
+                            if step_cfg is not None and step_cfg.timeout_seconds is not None
+                            else request.timeout_seconds
                         )
-                    except Exception as exc:
-                        logger.debug("Lease heartbeat skipped after step '%s': %s", step_id, exc)
+                        step_ts = self._next_ts()
 
-                    if outcome.status == "CLOSED" and outcome.engine_result and outcome.engine_result.status == "SUCCEEDED":
-                        art_ids = self._archive_step_deliverables(
+                        handoff_pkgs, acked_handoff_ids = self._run_step_handoffs(
                             task=task,
                             run=pending_run,
+                            plan=applied_plan,
                             step=plan_step,
-                            agent_id=agent_id,
-                            outcome=outcome,
-                            request=request,
-                            timestamp=self._next_ts(floor=usage_ts),
+                            target_agent_id=agent_id,
+                            step_producers=step_producers,
+                            auth_context=request.auth_context,
+                            corr_id=corr_id,
+                            timestamp=step_ts,
                         )
-                        for aid in art_ids:
-                            produced_artifacts.append((aid, agent_id))
-                        if outcome.engine_result.response_text:
-                            last_response_text = outcome.engine_result.response_text
-                        assert outcome.session_id is not None
-                        step_producers[step_id] = (agent_id, outcome.session_id, art_ids)
+
+                        ws_scope = _resolve_step_workspace_scope(task.task_id, plan_step)
+                        expanded_outputs = {
+                            out.replace("{task_id}", task.task_id).strip().lstrip("./").replace("\\", "/")
+                            for out in plan_step.expected_outputs
+                        }
+                        raw_scope_path = self._config.workspace_root / ws_scope
+                        scope_dir = raw_scope_path.parent if ws_scope in expanded_outputs else raw_scope_path
+                        scope_dir.mkdir(parents=True, exist_ok=True)
+                        (self._config.workspace_root / "workspace" / task.task_id / "outputs").mkdir(
+                            parents=True, exist_ok=True
+                        )
+
+                        idem_key = (
+                            f"step:{pending_run.run_id}:{step_id}"
+                            if attempt == 0
+                            else f"step:{pending_run.run_id}:{step_id}:att{attempt}"
+                        )
+                        worker_req = WorkerExecutionRequest(
+                            task_id=task.task_id,
+                            plan_id=applied_plan.plan_id,
+                            team_proposal_id=team_proposal.proposal_id,
+                            step_id=step_id,
+                            agent_id=agent_id,
+                            actor_id=request.auth_context.actor_id,
+                            actor_kind=_to_transition_actor_kind(request.auth_context.actor_kind),
+                            auth_context=request.auth_context,
+                            workspace_root=str(self._config.workspace_root),
+                            workspace_scope=ws_scope,
+                            timestamp=step_ts,
+                            run_id=pending_run.run_id,
+                            provider_id=request.provider_id,
+                            connection_id=request.connection_id,
+                            model_id=request.model_id,
+                            timeout_seconds=step_timeout,
+                            idempotency_key=idem_key,
+                            correlation_id=corr_id,
+                            approval_id=request.approval_id if (idx == 0 and attempt == 0) else None,
+                            handoff_ids=acked_handoff_ids,
+                            require_acknowledged_handoffs=bool(acked_handoff_ids),
+                            expected_artifacts=list(plan_step.expected_outputs),
+                            lease_id=lease.lease_id,
+                            lease_owner_token=lease.owner_token,
+                            lease_fencing_token=lease.fencing_token,
+                            estimated_cost_usd=(step_cfg.estimated_cost_usd if step_cfg else request.estimated_cost_usd),
+                            estimated_tokens=(step_cfg.estimated_tokens if step_cfg else request.estimated_tokens),
+                            requested_quota_units=(
+                                step_cfg.requested_quota_units if step_cfg else request.requested_quota_units
+                            ),
+                        )
+
+                        preflight = self._worker_sessions.run_execution_preflight(worker_req)
+                        if not preflight.allowed:
+                            blocked_code = (
+                                preflight.blocking_codes[0]
+                                if preflight.blocking_codes
+                                else "WORKER_PREFLIGHT_BLOCKED"
+                            )
+                            failed_msgs = [c.message for c in preflight.checks if not c.passed]
+                            blocked_msg = "; ".join(failed_msgs) or f"Worker preflight blocked ({blocked_code})."
+                            cls_err = classify_runtime_error(error_code=blocked_code, message=blocked_msg)
+                            target_task_status = cls_err.target_task_status
+                            target_run_status = cls_err.target_run_status
+                            failure_code = cls_err.error_code
+                            failure_msg = cls_err.safe_message
+                            break
+
+                        if not run_started:
+                            stored_t = self._tasks.get_stored_task(task.task_id)
+                            stored_r = self._runs.get_stored_run(pending_run.run_id)
+                            assert stored_t is not None and stored_r is not None
+                            start_ts = self._next_ts(floor=step_ts)
+                            self._workflow.apply_paired_transition(
+                                "start",
+                                task.task_id,
+                                pending_run.run_id,
+                                TransitionContext(
+                                    actor_id=request.auth_context.actor_id,
+                                    actor_kind=_to_transition_actor_kind(request.auth_context.actor_kind),
+                                    timestamp=start_ts,
+                                    reason=f"Starting unified runtime run '{pending_run.run_id}'.",
+                                    execution_evidence=ExecutionEvidence(
+                                        source="core_runtime",
+                                        run_id=pending_run.run_id,
+                                        invocation_id=inv_id,
+                                        reason="Preflight passed; starting Run execution.",
+                                    ),
+                                    correlation_id=corr_id,
+                                ),
+                                expected_task_version=stored_t.version,
+                                expected_run_version=stored_r.version,
+                            )
+                            lease = self._scheduler.confirm_execution_started(
+                                ExecutionStartConfirmRequest(
+                                    lease_id=lease.lease_id,
+                                    owner_token=lease.owner_token,
+                                    run_id=pending_run.run_id,
+                                    expected_record_version=lease.record_version,
+                                    timestamp=self._next_ts(floor=start_ts),
+                                ),
+                                auth_context=request.auth_context,
+                            )
+                            run_started = True
+
+                        att_ts = self._next_ts()
+                        att_req = worker_req.model_copy(update={"timestamp": att_ts})
+                        with self._handle_lock:
+                            if run_cancel_event.is_set():
+                                target_task_status = "CANCELLED"
+                                target_run_status = "CANCELLED"
+                                failure_code = "CANCEL_CONFIRMED"
+                                failure_msg = "Execution cancelled before step attempt."
+                                break
+                            step_handle = CoordinatorOwnedHandle(
+                                execution_id=f"exec-{pending_run.run_id}-s{idx}-a{attempt}",
+                                owner_token=lease.owner_token,
+                                cancel_event=run_cancel_event,
+                            )
+                            self._active_handles.setdefault(pending_run.run_id, {})[step_id] = step_handle
+
+                        prepared_or_out = self._worker_sessions.prepare_worker_step(
+                            att_req,
+                            execution_handle=step_handle,
+                            handoff_packages=handoff_pkgs,
+                        )
+                        if isinstance(prepared_or_out, WorkerExecutionOutcome):
+                            prepared_batch.append(
+                                (plan_step, agent_id, acked_handoff_ids, att_req, None, prepared_or_out, step_handle, attempt, att_ts)
+                            )
+                        else:
+                            prepared_batch.append(
+                                (plan_step, agent_id, acked_handoff_ids, att_req, prepared_or_out, None, step_handle, attempt, att_ts)
+                            )
+
+                    if failure_code is not None:
+                        for _, _, _, _, _, _, sh, _, _ in prepared_batch:
+                            sh.mark_finished()
+                        break
+
+                    # Phase 2: Execute EngineAdapters (bounded concurrency=2 when wave has >1 prepared step)
+                    exec_items = [(i, item[4]) for i, item in enumerate(prepared_batch) if item[4] is not None]
+                    raw_exec_map: dict[int, Any] = {}
+                    parallel_wave = len(exec_items) > 1
+                    try:
+                        if parallel_wave:
+                            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="aiv-wave") as wave_pool:
+                                futures = {
+                                    i: wave_pool.submit(
+                                        self._worker_sessions.invoke_worker_engine,
+                                        prep,
+                                        buffer_events=True,
+                                    )
+                                    for i, prep in exec_items
+                                }
+                                for i, fut in futures.items():
+                                    raw_exec_map[i] = fut.result()
+                        elif exec_items:
+                            i, prep = exec_items[0]
+                            raw_exec_map[i] = self._worker_sessions.invoke_worker_engine(
+                                prep,
+                                buffer_events=False,
+                            )
+                    finally:
+                        for _, _, _, _, _, _, sh, _, _ in prepared_batch:
+                            sh.mark_finished()
+                            with self._handle_lock:
+                                run_map = self._active_handles.get(pending_run.run_id)
+                                if run_map is not None:
+                                    for sid_key in list(run_map.keys()):
+                                        if run_map[sid_key] is sh:
+                                            run_map.pop(sid_key, None)
+
+                    # Phase 3 (Main Thread): Flush buffered events, finalize sessions, record usage, archive
+                    next_queue: list[PlanStepSpec] = []
+                    for batch_idx, (
+                        plan_step,
+                        agent_id,
+                        acked_handoff_ids,
+                        _att_req,
+                        prep,
+                        immediate_out,
+                        _step_handle,
+                        attempt,
+                        att_ts,
+                    ) in enumerate(prepared_batch):
+                        step_id = plan_step.step_id
+                        step_cfg = step_input_by_id.get(step_id)
+                        step_safe_retry = step_cfg.safe_retry if step_cfg is not None else request.safe_retry
+                        outcome = (
+                            self._worker_sessions.finalize_worker_step(prep, raw_exec_map[batch_idx])
+                            if prep is not None
+                            else immediate_out
+                        )
+                        assert outcome is not None
+
+                        usage_ts = self._next_ts(floor=att_ts)
+                        ledger_id = self._record_step_usage_immediately(
+                            task=task,
+                            run=pending_run,
+                            step_id=step_id,
+                            agent_id=agent_id,
+                            session_id=outcome.session_id,
+                            request=request,
+                            outcome=outcome,
+                            attempt=attempt,
+                            timestamp=usage_ts,
+                        )
+                        if ledger_id is not None:
+                            last_ledger_id = ledger_id
+
+                        still_valid, post_code = self._scheduler.validate_lease_fencing(
+                            lease_id=lease.lease_id,
+                            now=self._next_ts(floor=usage_ts),
+                            task_id=task.task_id,
+                            run_id=pending_run.run_id,
+                            owner_token=lease.owner_token,
+                            expected_fencing_token=lease.fencing_token,
+                        )
+                        if not still_valid:
+                            target_task_status = "BLOCKED"
+                            target_run_status = "FAILED"
+                            failure_code = post_code
+                            failure_msg = f"Lease invalidated during step '{step_id}': {post_code}."
+                            break
+
+                        try:
+                            lease = self._scheduler.renew_lease_heartbeat(
+                                LeaseHeartbeatRequest(
+                                    lease_id=lease.lease_id,
+                                    owner_token=lease.owner_token,
+                                    expected_fencing_token=lease.fencing_token,
+                                    extend_ttl_seconds=request.lease_ttl_seconds,
+                                    timestamp=self._next_ts(floor=usage_ts),
+                                ),
+                                auth_context=request.auth_context,
+                            )
+                        except Exception as exc:
+                            logger.debug("Lease heartbeat skipped after step '%s': %s", step_id, exc)
+
+                        if (
+                            outcome.status == "CLOSED"
+                            and outcome.engine_result
+                            and outcome.engine_result.status == "SUCCEEDED"
+                        ):
+                            art_ids = self._archive_step_deliverables(
+                                task=task,
+                                run=pending_run,
+                                step=plan_step,
+                                agent_id=agent_id,
+                                outcome=outcome,
+                                request=request,
+                                timestamp=self._next_ts(floor=usage_ts),
+                            )
+                            for aid in art_ids:
+                                produced_artifacts.append((aid, agent_id))
+                            if outcome.engine_result.response_text:
+                                last_response_text = outcome.engine_result.response_text
+                            assert outcome.session_id is not None
+                            step_producers[step_id] = (agent_id, outcome.session_id, art_ids)
+                            completed_step_ids.add(step_id)
+                            step_summaries.append(
+                                PipelineStepSummary(
+                                    step_id=step_id,
+                                    agent_id=agent_id,
+                                    session_id=outcome.session_id,
+                                    outcome_status=outcome.status,
+                                    artifact_ids=art_ids,
+                                    ledger_entry_id=ledger_id,
+                                    handoff_ids=acked_handoff_ids,
+                                )
+                            )
+                            continue
+
+                        eng_err_code = outcome.error_code or (
+                            outcome.engine_result.error.error_code
+                            if outcome.engine_result and outcome.engine_result.error
+                            else (f"ENGINE_{outcome.engine_result.status}" if outcome.engine_result else "ENGINE_FAILED")
+                        )
+                        eng_err_msg = outcome.error_message or (
+                            outcome.engine_result.error.message
+                            if outcome.engine_result and outcome.engine_result.error
+                            else f"Worker step '{step_id}' ended with '{outcome.status}'."
+                        )
+                        cls_res = classify_runtime_error(
+                            error_code=eng_err_code,
+                            message=eng_err_msg,
+                            retry_count=attempt,
+                            max_retries=request.max_retries,
+                            safe_retry=step_safe_retry,
+                        )
                         step_summaries.append(
                             PipelineStepSummary(
                                 step_id=step_id,
                                 agent_id=agent_id,
                                 session_id=outcome.session_id,
                                 outcome_status=outcome.status,
-                                artifact_ids=art_ids,
                                 ledger_entry_id=ledger_id,
                                 handoff_ids=acked_handoff_ids,
+                                error_code=cls_res.error_code,
+                                safe_error_message=cls_res.safe_message,
                             )
                         )
-                        step_succeeded = True
-                        break
+                        if cls_res.retryable and attempt < request.max_retries:
+                            attempt_map[step_id] = attempt + 1
+                            next_queue.append(plan_step)
+                        else:
+                            target_task_status = cls_res.target_task_status
+                            target_run_status = cls_res.target_run_status
+                            failure_code = cls_res.error_code
+                            failure_msg = cls_res.safe_message
+                            failure_retryable = False
+                            break
 
-                    eng_err_code = outcome.error_code or (
-                        outcome.engine_result.error.error_code
-                        if outcome.engine_result and outcome.engine_result.error
-                        else (f"ENGINE_{outcome.engine_result.status}" if outcome.engine_result else "ENGINE_FAILED")
-                    )
-                    eng_err_msg = outcome.error_message or (
-                        outcome.engine_result.error.message
-                        if outcome.engine_result and outcome.engine_result.error
-                        else f"Worker step '{step_id}' ended with '{outcome.status}'."
-                    )
-                    cls_res = classify_runtime_error(
-                        error_code=eng_err_code,
-                        message=eng_err_msg,
-                        retry_count=attempt,
-                        max_retries=request.max_retries,
-                        safe_retry=step_safe_retry,
-                    )
-                    step_summaries.append(
-                        PipelineStepSummary(
-                            step_id=step_id,
-                            agent_id=agent_id,
-                            session_id=outcome.session_id,
-                            outcome_status=outcome.status,
-                            ledger_entry_id=ledger_id,
-                            handoff_ids=acked_handoff_ids,
-                            error_code=cls_res.error_code,
-                            safe_error_message=cls_res.safe_message,
-                        )
-                    )
-                    if not cls_res.retryable:
-                        target_task_status = cls_res.target_task_status
-                        target_run_status = cls_res.target_run_status
-                        failure_code = cls_res.error_code
-                        failure_msg = cls_res.safe_message
-                        failure_retryable = False
-                        break
-
-                if not step_succeeded:
-                    break
+                    wave_queue = next_queue
         finally:
             owned_handle.mark_finished()
             with self._handle_lock:
                 self._active_handles.pop(pending_run.run_id, None)
+                self._active_run_cancel_events.pop(pending_run.run_id, None)
 
         # If interrupted concurrently into PAUSE/BLOCKED/CANCELLED, return without overwriting
         current_t = self._tasks.get_task(task.task_id)
@@ -1933,6 +2234,20 @@ class ApplicationCoordinator:
         delivery_id: str | None = None
 
         if failure_code is None:
+            lease = self._maybe_run_auto_review_meeting(
+                task=task,
+                run=pending_run,
+                plan=applied_plan,
+                team_proposal=team_proposal,
+                step_order=step_order,
+                step_agent_map=step_agent_map,
+                step_producers=step_producers,
+                produced_artifacts=produced_artifacts,
+                lease=lease,
+                request=request,
+                corr_id=corr_id,
+            )
+
             # Step 14: Independent QA Verification
             qa_ts = self._next_ts()
             verifier_ctx = request.verifier_auth_context or _default_verifier_ctx(request.auth_context)
@@ -2437,9 +2752,14 @@ class ApplicationCoordinator:
 
         if run_id is not None:
             with self._handle_lock:
-                handle = self._active_handles.get(run_id)
+                run_cancel_ev = self._active_run_cancel_events.get(run_id)
+                handles_map = dict(self._active_handles.get(run_id) or {})
                 lease_info = self._active_leases.get(run_id)
-            if handle is not None:
+            if run_cancel_ev is not None:
+                run_cancel_ev.set()
+            handles_list = list(handles_map.values())
+            if handles_list:
+                primary_handle = handles_list[-1]
                 cancel_res = self._lifecycle.request_cancel(
                     task_id,
                     run_id,
@@ -2447,11 +2767,20 @@ class ApplicationCoordinator:
                     actor_kind=_to_transition_actor_kind(request.auth_context.actor_kind),
                     timestamp=ts,
                     reason=request.reason,
-                    owner_token=handle.owner_token,
+                    owner_token=primary_handle.owner_token,
                     wait=request.wait_for_exit,
                     wait_timeout=request.wait_timeout_seconds,
                 )
-                cancel_confirmed = cancel_res.cancel_confirmed
+                extra_ok = True
+                for extra_handle in handles_list[:-1]:
+                    extra_out = extra_handle.request_cancel(
+                        owner_token=extra_handle.owner_token,
+                        wait=request.wait_for_exit,
+                        timeout_seconds=request.wait_timeout_seconds,
+                    )
+                    if not extra_out.confirmed_stopped:
+                        extra_ok = False
+                cancel_confirmed = bool(cancel_res.cancel_confirmed and extra_ok)
             else:
                 cancel_confirmed = True
 

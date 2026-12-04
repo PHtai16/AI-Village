@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import inspect
 import logging
+from pathlib import Path
 import threading
 from typing import Any, Callable, cast
 
@@ -12,6 +13,7 @@ from pydantic import ValidationError
 
 from engines.antigravity.adapter import AntigravityAdapter
 from engines.antigravity.diagnostics import redact_secrets
+from engines.antigravity.skill_bridge import AntigravitySkillBridge
 from engines.antigravity.streaming import ProcessHandleController
 from engines.antigravity.models import (
     AntigravityError,
@@ -68,6 +70,8 @@ class AntigravityEngineAdapter(EngineAdapter):
         *,
         adapter: AntigravityAdapter | None = None,
         default_workspace_path: str | None = None,
+        max_concurrent_agy: int = 2,
+        skill_bridge: AntigravitySkillBridge | None = None,
     ) -> None:
         """Initialize the wrapper around ``AntigravityAdapter``.
 
@@ -75,9 +79,13 @@ class AntigravityEngineAdapter(EngineAdapter):
             adapter: Existing ``AntigravityAdapter`` instance to reuse.
             default_workspace_path: Optional workspace directory used when
                 ``EngineRequest.workspace_path`` is omitted.
+            max_concurrent_agy: Bounded concurrency cap across simultaneous ``agy`` launches.
+            skill_bridge: Optional role skill & MCP governance bridge.
         """
         self._adapter = adapter or AntigravityAdapter()
         self._default_workspace_path = default_workspace_path
+        self._semaphore = threading.BoundedSemaphore(max(1, max_concurrent_agy))
+        self._skill_bridge = skill_bridge or AntigravitySkillBridge()
 
     @property
     def provider_id(self) -> str:
@@ -377,27 +385,65 @@ class AntigravityEngineAdapter(EngineAdapter):
             or request.deny_shell_commands
         )
 
-        if use_streaming:
-            return self._execute_streaming(
+        extra_deny_rules: list[str] = []
+        agent_id_meta = request.metadata.get("agent_id") if isinstance(request.metadata, dict) else None
+        ws_dir = Path(workspace_path)
+        if isinstance(agent_id_meta, str) and agent_id_meta.strip() and ws_dir.is_dir():
+            dept_meta = request.metadata.get("department")
+            approved_raw = request.metadata.get("approved_mcps") or ()
+            approved_mcps = [str(item) for item in approved_raw if item] if isinstance(approved_raw, (list, tuple, set)) else []
+            prepared_slot = self._skill_bridge.prepare_slot_workspace(
+                ws_dir,
+                agent_id=agent_id_meta.strip(),
+                department=str(dept_meta).strip() if dept_meta else None,
+                approved_mcps=approved_mcps,
+            )
+            extra_deny_rules = prepared_slot.deny_rules
+
+        acquired = False
+        while not acquired:
+            if cancel_event is not None and cancel_event.is_set():
+                return self.build_blocked_result(
+                    request,
+                    EngineError(
+                        error_code="CANCELLED",
+                        error_source="cancellation",
+                        message="Antigravity execution cancelled while waiting for concurrency slot.",
+                        retryable=False,
+                        provider_id=self.provider_id,
+                        connection_id=connection_id,
+                    ),
+                    capabilities=capabilities,
+                    connection_id=connection_id,
+                    model_id=model_id,
+                )
+            acquired = self._semaphore.acquire(timeout=0.1)
+
+        try:
+            if use_streaming:
+                return self._execute_streaming(
+                    request=request,
+                    prompt=combined_prompt,
+                    workspace_path=workspace_path,
+                    model_id=model_id,
+                    connection_id=connection_id,
+                    capabilities=capabilities,
+                    on_event=on_event,
+                    cancel_event=cancel_event,
+                    on_cancel_controller=on_cancel_controller,
+                    extra_deny_rules=extra_deny_rules,
+                )
+
+            return self._execute_handshake(
                 request=request,
                 prompt=combined_prompt,
                 workspace_path=workspace_path,
                 model_id=model_id,
                 connection_id=connection_id,
                 capabilities=capabilities,
-                on_event=on_event,
-                cancel_event=cancel_event,
-                on_cancel_controller=on_cancel_controller,
             )
-
-        return self._execute_handshake(
-            request=request,
-            prompt=combined_prompt,
-            workspace_path=workspace_path,
-            model_id=model_id,
-            connection_id=connection_id,
-            capabilities=capabilities,
-        )
+        finally:
+            self._semaphore.release()
 
     def _execute_streaming(
         self,
@@ -411,6 +457,7 @@ class AntigravityEngineAdapter(EngineAdapter):
         on_event: Callable[[EngineEvent], None] | None,
         cancel_event: threading.Event | None = None,
         on_cancel_controller: Callable[[Callable[[], bool]], None] | None = None,
+        extra_deny_rules: list[str] | None = None,
     ) -> EngineResult:
         """Run ``stream_task`` and translate events and outcome into ``EngineResult``."""
         try:
@@ -428,6 +475,7 @@ class AntigravityEngineAdapter(EngineAdapter):
                 ),
                 denied_read_write_paths=list(request.denied_paths),
                 deny_shell_commands=request.deny_shell_commands,
+                extra_deny_rules=list(extra_deny_rules or []),
             )
         except ValidationError as exc:
             return self.build_blocked_result(

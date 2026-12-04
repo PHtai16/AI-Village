@@ -70,6 +70,7 @@ export const apiClient = {
   getTaskTimeline: (id) => requestJson(`/api/v1/tasks/${encodeURIComponent(id)}/timeline`),
   getTaskRuns: (id) => requestJson(`/api/v1/tasks/${encodeURIComponent(id)}/runs`),
   getTaskQa: (id) => requestJson(`/api/v1/tasks/${encodeURIComponent(id)}/qa`),
+  getTaskDeliverables: (id) => requestJson(`/api/v1/tasks/${encodeURIComponent(id)}/deliverables`),
   getTaskHandoffs: (id) => requestJson(`/api/v1/tasks/${encodeURIComponent(id)}/handoffs`),
   getTaskResources: (id) => requestJson(`/api/v1/tasks/${encodeURIComponent(id)}/resources`),
   transitionTask: (id, payload) =>

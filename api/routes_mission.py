@@ -163,6 +163,7 @@ def create_mission_router(
                 priority=cmd.priority,
                 acceptance_criteria=cmd.acceptance_criteria,
                 input_references=cmd.input_references,
+                auto_plan=cmd.auto_plan,
                 auth_context=auth,
                 timestamp=datetime.now(timezone.utc),
             )
@@ -183,6 +184,7 @@ def create_mission_router(
                 project_id=body.project_id,
                 priority=body.priority,
                 input_references=body.input_references,
+                auto_plan=body.auto_plan,
                 auth_context=auth,
                 timestamp=datetime.now(timezone.utc),
             )
@@ -230,6 +232,7 @@ def create_mission_router(
                 acceptance_criteria=body.acceptance_criteria,
                 input_references=body.input_references,
                 idempotency_key=body.idempotency_key,
+                auto_plan=body.auto_plan,
                 auth_context=auth,
                 timestamp=datetime.now(timezone.utc),
             )
@@ -299,6 +302,14 @@ def create_mission_router(
         c, auth = _ctx(request)
         try:
             return get_read_service(c).get_qa_result(GetQaResultQuery(task_id=task_id, auth_context=auth)).model_dump(mode="json")
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.get("/tasks/{task_id}/deliverables")
+    def get_task_deliverables(task_id: str, request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            return get_read_service(c).get_task_deliverables(auth, task_id).model_dump(mode="json")
         except Exception as exc:
             raise map_domain_exception(exc) from exc
 

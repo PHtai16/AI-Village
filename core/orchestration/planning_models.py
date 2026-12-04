@@ -533,6 +533,40 @@ class MasterWorkPlan(BaseModel):
             return []
         return self._compute_topological_order({step.step_id: step for step in self.steps})
 
+    def topological_layers(self) -> list[list[PlanStepSpec]]:
+        """Group plan steps into parallelizable topological execution waves."""
+        if not self.steps:
+            return []
+        step_by_id = {step.step_id: step for step in self.steps}
+        in_degree: dict[str, int] = {sid: 0 for sid in step_by_id}
+        dependents: dict[str, list[str]] = {sid: [] for sid in step_by_id}
+        for sid, step in step_by_id.items():
+            for dep in step.depends_on:
+                in_degree[sid] += 1
+                dependents[dep].append(sid)
+
+        frontier = sorted(
+            [sid for sid, deg in in_degree.items() if deg == 0],
+            key=lambda sid: (step_by_id[sid].order, sid),
+        )
+        layers: list[list[PlanStepSpec]] = []
+        visited = 0
+        while frontier:
+            layers.append([step_by_id[sid] for sid in frontier])
+            visited += len(frontier)
+            next_frontier: list[str] = []
+            for current in frontier:
+                for nxt in dependents[current]:
+                    in_degree[nxt] -= 1
+                    if in_degree[nxt] == 0:
+                        next_frontier.append(nxt)
+            frontier = sorted(next_frontier, key=lambda sid: (step_by_id[sid].order, sid))
+
+        if visited != len(step_by_id):
+            cyclic = sorted(sid for sid, deg in in_degree.items() if deg > 0)
+            raise ValueError(f"Step dependencies form a cycle involving step_ids: {cyclic}.")
+        return layers
+
     def canonical_json(self) -> str:
         """Return deterministic compact JSON representation."""
         return json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))

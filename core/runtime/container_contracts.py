@@ -3,13 +3,26 @@
 from __future__ import annotations
 
 from datetime import datetime
+import os
 from pathlib import Path
+import sys
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from core.contracts.identifiers import EventId, SnakeId, ensure_not_secret, validate_aware_datetime
 from engines.provider_manager import ConnectionHealthReport, ConnectionPersistencePort
+
+
+def default_workspace_root() -> Path:
+    """Return the external production workspace root outside REPO_ROOT and OS temp dirs."""
+    override = os.getenv("AI_VILLAGE_WORKSPACE_ROOT")
+    if override and override.strip():
+        return Path(override.strip()).expanduser()
+    if sys.platform == "win32":
+        local_app_data = os.getenv("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(local_app_data) / "AI-Village" / "workspaces"
+    return Path.home() / ".local" / "share" / "ai-village" / "workspaces"
 
 
 class ApplicationConfig(BaseModel):
@@ -31,6 +44,7 @@ class ApplicationConfig(BaseModel):
     enable_startup_recovery: bool = True
     auto_migrate: bool = True
     register_default_tools: bool = True
+    seed_r1_specialists: bool = True
     environment: Literal["production", "test", "development"] = "production"
 
     @field_validator("default_model_id")
@@ -72,4 +86,5 @@ __all__ = [
     "ConnectionHealthReport",
     "ConnectionPersistencePort",
     "StartupRecoveryReport",
+    "default_workspace_root",
 ]

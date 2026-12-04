@@ -22,7 +22,7 @@ from api.bootstrap import ApplicationContainer, build_application_container, shu
 from api.realtime import create_realtime_router
 from api.routes_mission import create_mission_router
 from api.routes_resources import create_resources_vault_router
-from core.runtime.container_contracts import ApplicationConfig
+from core.runtime.container_contracts import ApplicationConfig, default_workspace_root
 
 logger = logging.getLogger(__name__)
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -129,7 +129,7 @@ def _default_config_from_env() -> ApplicationConfig:
     db_path = Path(os.getenv("AI_VILLAGE_DB_PATH", str(runtime_dir / "ai_village.db")))
     return ApplicationConfig(
         db_path=db_path,
-        workspace_root=Path(os.getenv("AI_VILLAGE_WORKSPACE_ROOT", str(REPO_ROOT / "workspace"))),
+        workspace_root=default_workspace_root(),
         output_root=Path(os.getenv("AI_VILLAGE_OUTPUT_ROOT", str(REPO_ROOT / "output"))),
         managed_temp_root=runtime_dir / "tmp",
         runtime_dir=runtime_dir,

@@ -57,6 +57,7 @@ class SubmitTaskCommand(BaseModel):
     idempotency_scope: str = Field(default="user_intake", min_length=1, max_length=64)
     correlation_id: str | None = Field(default=None, min_length=1, max_length=80)
     execute_immediately: bool = False
+    auto_plan: bool = False
     auth_context: TrustedAuthContext
     timestamp: datetime | None = None
 
@@ -884,12 +885,45 @@ class MissionControlOverviewDTO(BaseModel):
     action_required_preview: list[ActionInboxItemDTO] = Field(default_factory=list)
 
 
+class DeliverableItemDTO(BaseModel):
+    """Single delivered artifact entry inside a task DeliverableBundle."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    artifact_id: ArtifactId
+    logical_key: str
+    relative_path: str
+    owner_agent_id: AgentId
+    verification_status: str
+    sha256: str
+    byte_size: int = Field(ge=0)
+    content_type: str | None = None
+    download_url: str
+
+
+class DeliverableBundleDTO(BaseModel):
+    """Consolidated truthful bundle of outputs, meeting decision, and QA status for a Task."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: TaskId
+    task_title: str
+    task_status: TaskStatus
+    summary: str | None = None
+    meeting_decision_summary: str | None = None
+    qa_status: str
+    artifacts: list[DeliverableItemDTO] = Field(default_factory=list)
+    generated_at: datetime
+
+
 __all__ = [
     "ActionInboxItemDTO",
     "AgentExplorerItemDTO",
     "ApprovalItemDTO",
     "ArtifactDetailDTO",
     "ChecklistItemDTO",
+    "DeliverableBundleDTO",
+    "DeliverableItemDTO",
     "DepartmentSummaryDTO",
     "EngineStatusItemDTO",
     "GetArtifactQuery",

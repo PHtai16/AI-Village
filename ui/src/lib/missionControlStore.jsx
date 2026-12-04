@@ -36,6 +36,15 @@ export function MissionControlProvider({ children }) {
   const snapshotFloorSeqRef = useRef(0);
   const inFlightPromiseRef = useRef(null);
   const pendingRefreshRef = useRef(false);
+  const villageEventListenersRef = useRef(new Set());
+
+  const subscribeVillageEvents = useCallback((listener) => {
+    if (typeof listener !== 'function') return () => {};
+    villageEventListenersRef.current.add(listener);
+    return () => {
+      villageEventListenersRef.current.delete(listener);
+    };
+  }, []);
 
   const refreshAll = useCallback(async () => {
     if (inFlightPromiseRef.current) {
@@ -106,7 +115,7 @@ export function MissionControlProvider({ children }) {
     refreshTimerRef.current = setTimeout(() => {
       refreshTimerRef.current = null;
       refreshAll();
-    }, 250);
+    }, 500);
   }, [refreshAll]);
 
   useEffect(() => {
@@ -129,6 +138,13 @@ export function MissionControlProvider({ children }) {
         if (isReadOnlyAuditEvent(entry)) {
           return;
         }
+        villageEventListenersRef.current.forEach((fn) => {
+          try {
+            fn(entry);
+          } catch {
+            // Isolate FX subscriber errors from SSE store state
+          }
+        });
         const seq = typeof entry?.sequence_number === 'number' ? entry.sequence_number : 0;
         if (seq > 0) {
           setLastSequence((prev) => Math.max(prev, seq));
@@ -183,6 +199,7 @@ export function MissionControlProvider({ children }) {
         refreshAll,
         ackNotification,
         decideApproval,
+        subscribeVillageEvents,
       }}
     >
       {children}
