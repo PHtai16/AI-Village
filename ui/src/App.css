@@ -48,7 +48,7 @@ body {
   color: var(--ink-on-dark-muted);
 }
 
-.mobile-close-btn {
+.btn.mobile-close-btn {
   display: none;
 }
 
@@ -150,7 +150,7 @@ body {
   min-width: 220px;
 }
 
-.mobile-menu-btn {
+.btn.mobile-menu-btn {
   display: none;
 }
 
@@ -487,7 +487,7 @@ body {
 }
 
 .list-row-protected {
-  background: #fffbeb;
+  background: var(--surface-warn-soft);
   border-color: var(--status-warn-border);
 }
 
@@ -1144,12 +1144,12 @@ textarea {
 
 .timeline-severity-warn {
   border-left-color: var(--status-warn-dot);
-  background: #fffbeb;
+  background: var(--surface-warn-soft);
 }
 
 .timeline-severity-danger {
   border-left-color: var(--status-danger-dot);
-  background: #fef2f2;
+  background: var(--surface-danger-soft);
 }
 
 .seq-tag {
@@ -1214,7 +1214,7 @@ textarea {
 
 .turn-objection {
   border-left: 4px solid var(--status-warn-dot);
-  background: #fffbeb;
+  background: var(--surface-warn-soft);
 }
 
 .turn-proposal {
@@ -1223,7 +1223,7 @@ textarea {
 
 .decision-highlight {
   border-left: 4px solid var(--status-success-dot);
-  background: #f0fdf4;
+  background: var(--surface-success-soft);
 }
 
 .disclosure-box {
@@ -1332,11 +1332,11 @@ textarea {
     z-index: 90;
   }
 
-  .mobile-close-btn {
+  .btn.mobile-close-btn {
     display: inline-flex;
   }
 
-  .mobile-menu-btn {
+  .btn.mobile-menu-btn {
     display: inline-flex;
   }
 
@@ -1366,7 +1366,7 @@ textarea {
 
   .global-search {
     max-width: 100%;
-    width: 100%;
+    flex: 1 1 200px;
     min-width: 0;
   }
 
@@ -1374,8 +1374,14 @@ textarea {
     flex-wrap: wrap;
   }
 
-  .search-form input,
+  .search-form input {
+    flex: 1 1 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
   .search-form select {
+    flex: 1;
     max-width: 100%;
     min-width: 0;
   }
@@ -1520,7 +1526,7 @@ textarea {
 .village-dock h3 {
   margin: 0 0 0.45rem;
   font-size: 0.9rem;
-  color: #473f47;
+  color: var(--village-ink);
 }
 
 .village-dock-list {
@@ -1536,8 +1542,9 @@ textarea {
   gap: 0.45rem;
   width: 100%;
   text-align: left;
-  background: #ffffff;
-  border: 1px solid #e2d5c1;
+  background: var(--surface-panel);
+  color: var(--ink-primary);
+  border: 1px solid var(--village-border);
   border-radius: 6px;
   padding: 0.38rem 0.55rem;
   font-size: 0.82rem;
@@ -1546,13 +1553,13 @@ textarea {
 
 .village-chip.active,
 .village-chip:hover {
-  background: #fef3c7;
-  border-color: #d97706;
+  background: var(--surface-warn-soft);
+  border-color: var(--status-warn-dot);
 }
 
 .village-fallback-map {
   padding: 1rem;
-  background: #dff2e1;
+  background: var(--village-fallback-bg);
   min-height: 520px;
 }
 
@@ -1604,7 +1611,7 @@ textarea {
 .cottage-title-btn {
   text-align: left;
   padding: 0;
-  color: #3f3a40;
+  color: var(--ink-primary);
 }
 
 .cottage-agents {
@@ -1619,12 +1626,73 @@ textarea {
   justify-content: space-between;
   align-items: center;
   gap: 0.35rem;
-  background: rgba(255, 255, 255, 0.85);
-  border: 1px solid rgba(98, 92, 98, 0.2);
+  background: var(--village-cottage-card-bg);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-subtle);
   border-radius: 6px;
   padding: 0.3rem 0.45rem;
   font-size: 0.8rem;
   cursor: pointer;
+}
+
+/* Theme Selector & Reusable Components */
+.theme-select {
+  min-height: 32px;
+  padding: 0.25rem 0.55rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.agent-avatar {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--surface-accent-tint);
+  color: var(--ink-accent);
+  border: 1px solid var(--border-default);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 0.78rem;
+  flex-shrink: 0;
+}
+
+.agent-avatar-sm {
+  width: 26px;
+  height: 26px;
+  font-size: 0.68rem;
+}
+
+.agent-avatar-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--surface-panel);
+}
+
+.confirm-dialog {
+  width: min(480px, 100%);
+  background: var(--surface-elevated);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.confirm-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  flex-wrap: wrap;
 }
 
 .cottage-master-bar {

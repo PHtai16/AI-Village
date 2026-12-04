@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { AgentExplorerView } from './agents/AgentExplorerView.jsx';
 import { ApprovalCenterView } from './approvals/ApprovalCenterView.jsx';
 import { MasterChatView } from './chat/MasterChatView.jsx';
 import { AppShell } from './components/AppShell.jsx';
+import { LoadingState } from './components/StateBanner.jsx';
 import { MissionControlHome } from './dashboard/MissionControlHome.jsx';
 import { ResourceAndSettingsView } from './dashboard/ResourceAndSettingsView.jsx';
 import { SkillLibraryView } from './dashboard/SkillLibraryView.jsx';
@@ -11,12 +12,24 @@ import { MissionControlProvider } from './lib/missionControlStore.jsx';
 import { parseHashRoute } from './lib/routes.js';
 import { MeetingRoomView } from './meetings/MeetingRoomView.jsx';
 import { VaultView } from './vault/VaultView.jsx';
-import { Village3DView } from './village3d/Village3DView.jsx';
+
+const loadVillage3D = () =>
+  import('./village3d/Village3DView.jsx').then((m) => ({ default: m.Village3DView }));
+
+if (typeof window !== 'undefined' && window.location.hash.startsWith('#/village')) {
+  loadVillage3D();
+}
+
+const Village3DView = lazy(loadVillage3D);
 
 function ActivePage({ route, params }) {
   switch (route) {
     case 'village':
-      return <Village3DView routeParams={params} />;
+      return (
+        <Suspense fallback={<LoadingState label="Đang tải không gian Làng 3D..." />}>
+          <Village3DView routeParams={params} />
+        </Suspense>
+      );
     case 'chat':
       return <MasterChatView routeParams={params} />;
     case 'tasks':

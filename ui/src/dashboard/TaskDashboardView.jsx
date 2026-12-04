@@ -52,6 +52,8 @@ export function TaskDashboardView({ routeParams }) {
   const [activeTab, setActiveTab] = useState(routeParams.get('tab') || 'checklist');
   const [projectFilter, setProjectFilter] = useState(routeParams.get('project') || '');
   const [statusFilter, setStatusFilter] = useState(routeParams.get('status') || '');
+  const [taskQuery, setTaskQuery] = useState('');
+  const [taskSort, setTaskSort] = useState('recent');
   const [journalCategory, setJournalCategory] = useState('ALL');
   const [journalQuery, setJournalQuery] = useState('');
 
@@ -78,14 +80,30 @@ export function TaskDashboardView({ routeParams }) {
     if (paramStatus !== null) setStatusFilter(paramStatus);
   }, [routeParams]);
 
-  const filteredTasks = useMemo(
-    () =>
-      tasks.filter((t) => {
-        if (projectFilter && t.project_id !== projectFilter) return false;
-        return matchesTaskStatusFilter(t, statusFilter);
-      }),
-    [tasks, projectFilter, statusFilter]
-  );
+  const filteredTasks = useMemo(() => {
+    const q = taskQuery.trim().toLowerCase();
+    const list = tasks.filter((t) => {
+      if (projectFilter && t.project_id !== projectFilter) return false;
+      if (!matchesTaskStatusFilter(t, statusFilter)) return false;
+      if (q) {
+        return (
+          String(t.title || '').toLowerCase().includes(q) ||
+          String(t.task_id || '').toLowerCase().includes(q) ||
+          String(t.status || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+    if (taskSort === 'title') {
+      return [...list].sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+    }
+    if (taskSort === 'priority') {
+      const rank = { URGENT: 4, CRITICAL: 4, HIGH: 3, NORMAL: 2, MEDIUM: 2, LOW: 1 };
+      const score = (p) => (typeof p === 'number' ? p : rank[String(p || '').toUpperCase()] || 0);
+      return [...list].sort((a, b) => score(b.priority) - score(a.priority));
+    }
+    return list;
+  }, [tasks, projectFilter, statusFilter, taskQuery, taskSort]);
 
   useEffect(() => {
     if (!selectedTaskId && filteredTasks.length > 0) {
@@ -237,6 +255,18 @@ export function TaskDashboardView({ routeParams }) {
               </button>
             ))}
           </div>
+          <input
+            type="search"
+            aria-label="Tìm kiếm tác vụ"
+            placeholder="Tìm theo tên, ID..."
+            value={taskQuery}
+            onChange={(e) => setTaskQuery(e.target.value)}
+          />
+          <select aria-label="Sắp xếp tác vụ" value={taskSort} onChange={(e) => setTaskSort(e.target.value)}>
+            <option value="recent">Mới nhất</option>
+            <option value="priority">Ưu tiên cao</option>
+            <option value="title">Tên A-Z</option>
+          </select>
           <select aria-label="Lọc theo Project" value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)}>
             <option value="">Tất cả Project</option>
             {projects.map((p) => (

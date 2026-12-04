@@ -8,7 +8,7 @@ import { NotificationBell } from './NotificationBell.jsx';
 import { StatusBadge } from './StateBanner.jsx';
 
 export function AppShell({ activeRoute, children }) {
-  const { connectionState, lastSequence, actionInbox, overview } = useMissionControl();
+  const { connectionState, lastSequence, actionInbox, overview, uiTheme, setUiTheme } = useMissionControl();
   const [menuOpen, setMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
@@ -147,6 +147,17 @@ export function AppShell({ activeRoute, children }) {
               {activeRoute === 'village' ? 'Về 2D Mission Control' : 'Mở Làng 3D'}
             </button>
             <NotificationBell />
+            <select
+              aria-label="Chọn giao diện màu"
+              className="theme-select"
+              value={uiTheme}
+              onChange={(e) => setUiTheme(e.target.value)}
+              title="Đổi nhanh chế độ Sáng / Tối / Tương phản cao"
+            >
+              <option value="light">Sáng</option>
+              <option value="dark">Tối</option>
+              <option value="contrast">Tương phản cao</option>
+            </select>
             <button
               type="button"
               className="btn btn-secondary btn-sm"

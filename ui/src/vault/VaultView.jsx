@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../lib/apiClient.js';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
+import { ConfirmationDialog } from '../components/ConfirmationDialog.jsx';
 import { EmptyState, ErrorState, LoadingState, StatusBadge, formatDateTime } from '../components/StateBanner.jsx';
 
 export function VaultView({ routeParams }) {
@@ -20,6 +21,9 @@ export function VaultView({ routeParams }) {
   const [trashItems, setTrashItems] = useState([]);
   const [selectedTrashIds, setSelectedTrashIds] = useState([]);
   const [confirmPermanent, setConfirmPermanent] = useState(false);
+  const [purgeCandidateId, setPurgeCandidateId] = useState(null);
+  const [artifactQuery, setArtifactQuery] = useState('');
+  const [qaFilter, setQaFilter] = useState('ALL');
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -134,15 +138,14 @@ export function VaultView({ routeParams }) {
     }
   }
 
-  async function handlePurge(artifactId) {
-    if (!confirmPermanent) {
-      setError('Vui lòng tích xác nhận xóa vĩnh viễn trước khi thực hiện Purge.');
-      return;
-    }
+  async function executeConfirmedPurge() {
+    if (!purgeCandidateId) return;
+    const targetId = purgeCandidateId;
+    setPurgeCandidateId(null);
     setError(null);
     setNotice(null);
     try {
-      const res = await apiClient.purgeArtifact(artifactId);
+      const res = await apiClient.purgeArtifact(targetId);
       setNotice(res.message);
       setConfirmPermanent(false);
       await loadVaultData();
@@ -156,6 +159,31 @@ export function VaultView({ routeParams }) {
       }
     }
   }
+
+  function handlePurge(artifactId) {
+    if (!confirmPermanent) {
+      setError('Vui lòng tích xác nhận xóa vĩnh viễn trước khi thực hiện Purge.');
+      return;
+    }
+    setPurgeCandidateId(artifactId);
+  }
+
+  const visibleArtifacts = useMemo(() => {
+    const q = artifactQuery.trim().toLowerCase();
+    return artifacts.filter((art) => {
+      if (qaFilter !== 'ALL' && String(art.verification_status || '').toUpperCase() !== qaFilter) {
+        return false;
+      }
+      if (q) {
+        return (
+          String(art.logical_key || '').toLowerCase().includes(q) ||
+          String(art.relative_path || '').toLowerCase().includes(q) ||
+          String(art.artifact_id || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [artifacts, artifactQuery, qaFilter]);
 
   const selectedArtifact = artifacts.find((a) => a.artifact_id === selectedArtifactId) || null;
 
@@ -223,14 +251,37 @@ export function VaultView({ routeParams }) {
       {activeTab === 'cabinet' ? (
         <div className="home-two-col" data-component-id="mc.artifact_cabinet">
           <section className="panel">
-            <h2>Danh sách Artifact hoạt động</h2>
+            <div className="panel-header">
+              <h2>Danh sách Artifact hoạt động ({visibleArtifacts.length})</h2>
+              <div className="filter-bar">
+                <div className="filter-chips" role="group" aria-label="Lọc Artifact theo trạng thái QA">
+                  {['ALL', 'VERIFIED_PASS', 'UNVERIFIED', 'VERIFIED_FAIL'].map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      className={qaFilter === st ? 'filter-chip active' : 'filter-chip'}
+                      onClick={() => setQaFilter(st)}
+                    >
+                      {st === 'ALL' ? 'Tất cả' : st}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="search"
+                  aria-label="Tìm kiếm Artifact"
+                  placeholder="Tìm tên, đường dẫn, ID..."
+                  value={artifactQuery}
+                  onChange={(e) => setArtifactQuery(e.target.value)}
+                />
+              </div>
+            </div>
             {loading ? (
               <LoadingState />
-            ) : artifacts.length === 0 ? (
-              <EmptyState title="Chưa có artifact nào" />
+            ) : visibleArtifacts.length === 0 ? (
+              <EmptyState title={artifacts.length === 0 ? 'Chưa có artifact nào' : 'Không có artifact khớp bộ lọc'} />
             ) : (
               <ul className="compact-list">
-                {artifacts.map((art) => (
+                {visibleArtifacts.map((art) => (
                   <li key={art.artifact_id}>
                     <button
                       type="button"
@@ -489,6 +540,15 @@ export function VaultView({ routeParams }) {
           </div>
         </section>
       ) : null}
+
+      <ConfirmationDialog
+        open={Boolean(purgeCandidateId)}
+        title="Xác nhận yêu cầu xóa vĩnh viễn Artifact"
+        message={`Hành động Purge đối với ${purgeCandidateId || ''} không thể hoàn tác và sẽ đi qua Approval Gate nếu hệ thống yêu cầu.`}
+        confirmLabel="Tiếp tục yêu cầu Purge"
+        onCancel={() => setPurgeCandidateId(null)}
+        onConfirm={executeConfirmedPurge}
+      />
     </div>
   );
 }

@@ -188,7 +188,7 @@ export function Village3DView({ routeParams }) {
           <span className="village-pill pill-pink">Cần duyệt / Inbox: {overview?.action_inbox_count ?? 0}</span>
           <span className="village-pill pill-butter">Hoàn thành: {overview?.completed_tasks ?? 0}</span>
           <span className="village-pill pill-lavender">
-            Nhân sự: {overview?.active_agents_count ?? 0} / {agents.length}
+            Nhân sự: {overview?.active_agents_count ?? 0} / {agents.length || overview?.registered_agents_count || 0}
           </span>
           <span className="muted-text mono">seq #{lastSequence}</span>
         </div>

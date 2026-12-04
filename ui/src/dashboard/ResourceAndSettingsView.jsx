@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiClient } from '../lib/apiClient.js';
+import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
 import {
   EmptyState,
@@ -12,6 +13,7 @@ import {
 } from '../components/StateBanner.jsx';
 
 export function ResourceAndSettingsView({ routeParams }) {
+  const { setUiTheme } = useMissionControl();
   const [activeTab, setActiveTab] = useState(routeParams.get('tab') || 'usage');
   const [usage, setUsage] = useState(null);
   const [engines, setEngines] = useState([]);
@@ -145,6 +147,9 @@ export function ResourceAndSettingsView({ routeParams }) {
       });
       setSettings(updated);
       setPendingApprovalId(null);
+      if (updated?.preferences?.ui_theme) {
+        setUiTheme(updated.preferences.ui_theme);
+      }
       setNotice('Đã lưu cấu hình Mission Control qua Governance.');
     } catch (err) {
       if (err.errorCode === 'APPROVAL_REQUIRED') {
@@ -434,6 +439,7 @@ export function ResourceAndSettingsView({ routeParams }) {
                 Chủ đề giao diện 2D
                 <select value={prefTheme} onChange={(e) => setPrefTheme(e.target.value)}>
                   <option value="light">Sáng (Mission Slate)</option>
+                  <option value="dark">Tối (Mission Dark)</option>
                   <option value="contrast">Tương phản cao</option>
                 </select>
               </label>

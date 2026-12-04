@@ -4,6 +4,17 @@ import { connectRealtimeStream } from './realtimeClient.js';
 
 const MissionControlContext = createContext(null);
 
+function normalizeUiTheme(value) {
+  if (value === 'dark' || value === 'contrast') return value;
+  return 'light';
+}
+
+function isReadOnlyAuditEvent(entry) {
+  if (entry?.event_type !== 'governance.decision_recorded') return false;
+  const summary = String(entry?.summary || '');
+  return /\baction=[a-z0-9_]+\.read\b/i.test(summary) && /\bdecision=ALLOW\b/i.test(summary);
+}
+
 export function MissionControlProvider({ children }) {
   const [overview, setOverview] = useState(null);
   const [tasks, setTasks] = useState([]);
@@ -15,54 +26,80 @@ export function MissionControlProvider({ children }) {
   const [agents, setAgents] = useState([]);
   const [meetings, setMeetings] = useState([]);
   const [settings, setSettings] = useState(null);
+  const [uiTheme, setUiTheme] = useState('light');
   const [connectionState, setConnectionState] = useState('RECONNECTING');
   const [lastSequence, setLastSequence] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const refreshTimerRef = useRef(null);
+  const initialMountDoneRef = useRef(false);
+  const snapshotFloorSeqRef = useRef(0);
+  const inFlightPromiseRef = useRef(null);
+  const pendingRefreshRef = useRef(false);
 
   const refreshAll = useCallback(async () => {
-    try {
-      const [ov, taskPage, projs, notes, inbox, aprs, depts, ags, mtgs, sysSettings] = await Promise.all([
-        apiClient.getOverview(),
-        apiClient.listTasks({ limit: 200 }),
-        apiClient.listProjects(),
-        apiClient.listNotifications(false),
-        apiClient.listActionInbox(),
-        apiClient.listApprovals(),
-        apiClient.listDepartments().catch(() => []),
-        apiClient.listAgents().catch(() => []),
-        apiClient.listMeetings().catch(() => []),
-        apiClient.getSettings().catch(() => null),
-      ]);
-      setOverview(ov);
-      setTasks(taskPage?.items || []);
-      setProjects(projs || []);
-      setNotifications(notes || []);
-      setActionInbox(inbox || []);
-      setApprovals(aprs || []);
-      setDepartments(depts || []);
-      setAgents(ags || []);
-      setMeetings(mtgs || []);
-      if (sysSettings) {
-        setSettings(sysSettings);
-      }
-      setLastSequence(ov?.latest_sequence_number || 0);
-      setError(null);
-    } catch (err) {
-      setError(err?.message || 'Không thể tải dữ liệu Mission Control.');
-      if (err?.status === 0) {
-        setConnectionState('OFFLINE');
-      }
-    } finally {
-      setLoading(false);
+    if (inFlightPromiseRef.current) {
+      pendingRefreshRef.current = true;
+      return inFlightPromiseRef.current;
     }
+    const promise = (async () => {
+      try {
+        const [ov, taskPage, projs, notes, inbox, aprs, depts, ags, mtgs, sysSettings] = await Promise.all([
+          apiClient.getOverview().then((overviewData) => {
+            setOverview(overviewData);
+            setLastSequence((prev) => Math.max(prev, overviewData?.latest_sequence_number || 0));
+            return overviewData;
+          }),
+          apiClient.listTasks({ limit: 200 }),
+          apiClient.listProjects(),
+          apiClient.listNotifications(false),
+          apiClient.listActionInbox(),
+          apiClient.listApprovals(),
+          apiClient.listDepartments().catch(() => []),
+          apiClient.listAgents().catch(() => []),
+          apiClient.listMeetings().catch(() => []),
+          apiClient.getSettings().catch(() => null),
+        ]);
+        setTasks(taskPage?.items || []);
+        setProjects(projs || []);
+        setNotifications(notes || []);
+        setActionInbox(inbox || []);
+        setApprovals(aprs || []);
+        setDepartments(depts || []);
+        setAgents(ags || []);
+        setMeetings(mtgs || []);
+        if (sysSettings) {
+          setSettings(sysSettings);
+          const persistedTheme = sysSettings?.preferences?.ui_theme;
+          if (persistedTheme) {
+            setUiTheme((prev) => (prev === 'light' ? normalizeUiTheme(persistedTheme) : prev));
+          }
+        }
+        setLastSequence((prev) => Math.max(prev, ov?.latest_sequence_number || 0));
+        setError(null);
+      } catch (err) {
+        setError(err?.message || 'Không thể tải dữ liệu Mission Control.');
+        if (err?.status === 0) {
+          setConnectionState('OFFLINE');
+        }
+      } finally {
+        inFlightPromiseRef.current = null;
+        initialMountDoneRef.current = true;
+        setLoading(false);
+      }
+    })();
+    inFlightPromiseRef.current = promise;
+    await promise;
+    if (pendingRefreshRef.current) {
+      pendingRefreshRef.current = false;
+      return refreshAll();
+    }
+    return undefined;
   }, []);
 
   useEffect(() => {
-    const theme = settings?.preferences?.ui_theme === 'contrast' ? 'contrast' : 'light';
-    document.documentElement.dataset.theme = theme;
-  }, [settings]);
+    document.documentElement.dataset.theme = normalizeUiTheme(uiTheme);
+  }, [uiTheme]);
 
   const scheduleRefresh = useCallback(() => {
     if (refreshTimerRef.current) return;
@@ -79,15 +116,26 @@ export function MissionControlProvider({ children }) {
       onSnapshot: (snap) => {
         if (snap?.overview) {
           setOverview(snap.overview);
-          setLastSequence(snap.last_sequence || 0);
+          setLastSequence((prev) => Math.max(prev, snap.last_sequence || 0));
         }
-        scheduleRefresh();
+        if (typeof snap?.last_sequence === 'number') {
+          snapshotFloorSeqRef.current = Math.max(snapshotFloorSeqRef.current, snap.last_sequence);
+        }
+        if (initialMountDoneRef.current) {
+          scheduleRefresh();
+        }
       },
       onJournalEvent: (entry) => {
-        if (typeof entry?.sequence_number === 'number') {
-          setLastSequence((prev) => Math.max(prev, entry.sequence_number));
+        if (isReadOnlyAuditEvent(entry)) {
+          return;
         }
-        scheduleRefresh();
+        const seq = typeof entry?.sequence_number === 'number' ? entry.sequence_number : 0;
+        if (seq > 0) {
+          setLastSequence((prev) => Math.max(prev, seq));
+        }
+        if (seq > snapshotFloorSeqRef.current) {
+          scheduleRefresh();
+        }
       },
     });
     return () => {
@@ -126,6 +174,8 @@ export function MissionControlProvider({ children }) {
         agents,
         meetings,
         settings,
+        uiTheme,
+        setUiTheme: (next) => setUiTheme(normalizeUiTheme(next)),
         connectionState,
         lastSequence,
         loading,

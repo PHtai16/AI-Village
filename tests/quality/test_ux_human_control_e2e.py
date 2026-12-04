@@ -246,6 +246,17 @@ def test_ux_human_control_accessibility_triage_and_responsive_e2e(tmp_path: Path
             page.get_by_role("heading", name="Mission Control Home").wait_for(timeout=10000)
             assert page.locator("a.skip-link[href='#main-content']").count() == 1
             assert page.locator(".nav-item[aria-current='page']").count() == 1
+            assert page.locator(".btn.mobile-menu-btn").is_visible() is False
+            assert page.locator(".btn.mobile-close-btn").is_visible() is False
+
+            # Theme switcher (dark / contrast / light) without browser storage persistence
+            theme_sel = page.get_by_label("Chọn giao diện màu")
+            theme_sel.select_option("dark")
+            assert page.evaluate("() => document.documentElement.dataset.theme") == "dark"
+            theme_sel.select_option("contrast")
+            assert page.evaluate("() => document.documentElement.dataset.theme") == "contrast"
+            theme_sel.select_option("light")
+            assert page.evaluate("() => document.documentElement.dataset.theme") == "light"
 
             strip = page.get_by_role("region", name="Thanh giám sát trạng thái thời gian thực")
             strip.wait_for(timeout=10000)
@@ -255,13 +266,26 @@ def test_ux_human_control_accessibility_triage_and_responsive_e2e(tmp_path: Path
             attn = page.locator("[data-component-id='mc.attention_banner']")
             attn.get_by_text("Phát hiện 1 tác vụ đang bị chặn hoặc thất bại").wait_for(timeout=10000)
 
-            # 2. Triage click from Attention Banner -> Task Dashboard diagnostics strip surfaces real Run error
+            # 2. Triage click from Attention Banner -> Task Dashboard diagnostics + back/forward + search/sort
             attn.get_by_role("button", name="Truy vết sự cố ngay").click()
             page.get_by_role("heading", name="Task Dashboard").wait_for(timeout=10000)
+            page.go_back()
+            page.get_by_role("heading", name="Mission Control Home").wait_for(timeout=10000)
+            page.go_forward()
+            page.get_by_role("heading", name="Task Dashboard").wait_for(timeout=10000)
+
             diag = page.locator("[data-component-id='mc.task_diagnostics']")
             diag.get_by_text("QUOTA_EXCEEDED").wait_for(timeout=10000)
             diag.get_by_text("Monthly quota exhausted on default connection").wait_for(timeout=10000)
             assert diag.get_by_role("button", name="Tạm dừng").is_disabled() is True
+
+            # Task Dashboard search & sort on Kanban board
+            page.get_by_role("tab", name="Kanban").click()
+            kanban = page.locator("[data-component-id='mc.kanban']")
+            page.get_by_label("Tìm kiếm tác vụ").fill("Quota Failure")
+            page.get_by_label("Sắp xếp tác vụ").select_option("priority")
+            kanban.get_by_text("Quota Failure Triage Task").first.wait_for(timeout=10000)
+            page.get_by_label("Tìm kiếm tác vụ").fill("")
 
             # Activity Journal filter chips + keyword search using classifyTimelineSeverity
             page.get_by_role("tab", name="Activity Journal").click()
@@ -295,8 +319,16 @@ def test_ux_human_control_accessibility_triage_and_responsive_e2e(tmp_path: Path
             assert page.get_by_role("button", name="Tiếp tục (Resume)").is_disabled() is True
             assert page.get_by_role("button", name="Hủy (Cancel)").is_disabled() is True
 
-            # 4. Approval Quick Rationale Chips
+            # Master Chat Ctrl+Enter quick submit
+            chat_prompt = page.get_by_placeholder("Mô tả rõ mục tiêu, tệp đầu vào hoặc tiêu chí nghiệm thu...")
+            chat_prompt.fill("Verify keyboard shortcut task submission")
+            chat_prompt.press("Control+Enter")
+            page.get_by_text("Đã gửi yêu cầu tới Master").wait_for(timeout=10000)
+
+            # 4. Approval empty-reject guard & Quick Rationale Chips
             page.goto(f"{base_url}/#/approvals?tab=approvals", wait_until="domcontentloaded")
+            page.get_by_role("button", name="Từ chối", exact=True).first.click()
+            page.get_by_text("Vui lòng nhập hoặc chọn lý do từ chối trước khi xác nhận.").wait_for(timeout=5000)
             page.get_by_role("button", name="+ Đã rà soát phạm vi và bằng chứng hợp lệ").first.click()
             assert (
                 page.get_by_label(f"Lý do quyết định {apr.approval_id}").input_value()
@@ -309,15 +341,40 @@ def test_ux_human_control_accessibility_triage_and_responsive_e2e(tmp_path: Path
             page.get_by_label("Lọc nhân sự AI").fill("core.master")
             page.get_by_text("core.master").first.wait_for(timeout=10000)
 
-            # 6. Responsive checks at Tablet (768x1024) and Mobile (390x844): zero horizontal overflow
-            for vw, vh in [(768, 1024), (390, 844)]:
+            # 5b. Artifact Vault search, QA filter & Purge ConfirmationDialog (Escape cancels cleanly)
+            page.goto(f"{base_url}/#/vault", wait_until="domcontentloaded")
+            page.get_by_role("heading", name="Artifact Vault, QA Station & Comparison").wait_for(timeout=10000)
+            page.locator("text=Đang tải dữ liệu...").wait_for(state="detached", timeout=10000)
+            page.get_by_label("Tìm kiếm Artifact").fill("result.md")
+            page.get_by_role("button", name="VERIFIED_PASS", exact=True).click()
+            page.locator(".list-select").first.click()
+            page.get_by_role("button", name="Đưa vào thùng rác").click()
+            page.get_by_role("tab", name="Trash & Restore (1)").click()
+            page.get_by_label("Tôi xác nhận hiểu rằng xóa vĩnh viễn (Purge) không thể hoàn tác và phải qua Approval Gate.").check()
+            page.get_by_role("button", name="Xóa vĩnh viễn").first.click()
+            alert_dlg = page.get_by_role("alertdialog")
+            alert_dlg.wait_for(timeout=5000)
+            page.keyboard.press("Escape")
+            assert page.get_by_role("alertdialog").count() == 0
+            page.get_by_role("button", name="Khôi phục", exact=True).first.click()
+
+            # 6. Responsive checks across all 7 required viewports: zero horizontal overflow
+            for vw, vh in [
+                (1920, 1080),
+                (1440, 900),
+                (1366, 768),
+                (1280, 840),
+                (768, 1024),
+                (390, 844),
+                (360, 780),
+            ]:
                 page.set_viewport_size({"width": vw, "height": vh})
                 page.goto(f"{base_url}/#/home", wait_until="domcontentloaded")
                 page.get_by_role("heading", name="Mission Control Home").wait_for(timeout=10000)
                 overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
                 assert overflow <= 2, f"Horizontal overflow {overflow}px detected at {vw}x{vh}"
 
-            # Open mobile slide-over drawer and close with Escape
+            # Open mobile slide-over drawer at 360x780 and close with Escape
             page.get_by_role("button", name="Mở menu điều hướng").click()
             page.get_by_role("button", name="Đóng menu điều hướng").wait_for(state="visible", timeout=5000)
             page.keyboard.press("Escape")

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../lib/apiClient.js';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
@@ -26,6 +26,7 @@ export function MasterChatView({ routeParams }) {
   const [statusMessage, setStatusMessage] = useState(null);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
+  const loadSeqRef = useRef(0);
 
   const loadConversations = useCallback(async () => {
     try {
@@ -42,9 +43,11 @@ export function MasterChatView({ routeParams }) {
   }, [selectedConvId]);
 
   const loadConversationAndTask = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
       if (selectedConvId) {
         const detail = await apiClient.getConversation(selectedConvId);
+        if (seq !== loadSeqRef.current) return;
         setConvDetail(detail);
         const linked = detail?.conversation?.linked_task_ids || [];
         if (!activeTaskId && linked.length > 0) {
@@ -57,12 +60,15 @@ export function MasterChatView({ routeParams }) {
           apiClient.getTaskChecklist(activeTaskId),
           apiClient.getTaskTimeline(activeTaskId),
         ]);
+        if (seq !== loadSeqRef.current) return;
         setTaskDetail(td);
         setChecklist(chk);
         setTimeline(tl?.entries || []);
       }
     } catch (err) {
-      setError(err.message);
+      if (seq === loadSeqRef.current) {
+        setError(err.message);
+      }
     }
   }, [selectedConvId, activeTaskId]);
 
@@ -101,12 +107,14 @@ export function MasterChatView({ routeParams }) {
       setAttachments([]);
       if (res.conversation_id) setSelectedConvId(res.conversation_id);
       if (res.task_id) {
+        loadSeqRef.current += 1;
         setActiveTaskId(res.task_id);
         const [td, chk, tl] = await Promise.all([
           apiClient.getTask(res.task_id),
           apiClient.getTaskChecklist(res.task_id),
           apiClient.getTaskTimeline(res.task_id),
         ]);
+        loadSeqRef.current += 1;
         setTaskDetail(td);
         setChecklist(chk);
         setTimeline(tl?.entries || []);
@@ -256,7 +264,16 @@ export function MasterChatView({ routeParams }) {
                 placeholder="Mô tả rõ mục tiêu, tệp đầu vào hoặc tiêu chí nghiệm thu..."
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && message.trim() && !sending) {
+                    e.preventDefault();
+                    e.currentTarget.form?.requestSubmit();
+                  }
+                }}
               />
+              <span className="muted-text" style={{ fontWeight: 400 }}>
+                Nhấn Ctrl+Enter để gửi nhanh cho Master.
+              </span>
             </label>
             <div className="attach-row">
               <input

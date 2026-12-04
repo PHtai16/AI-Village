@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { apiClient } from '../lib/apiClient.js';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
+import { AgentAvatar } from '../components/AgentAvatar.jsx';
 import { EmptyState, ErrorState, LoadingState, StatusBadge, formatDateTime } from '../components/StateBanner.jsx';
 
 export function MeetingRoomView({ routeParams }) {
@@ -20,12 +21,13 @@ export function MeetingRoomView({ routeParams }) {
         const list = await apiClient.listMeetings(taskFilter);
         if (!cancelled) {
           setMeetings(list || []);
-          if (!selectedMeetingId && list?.length) {
-            setSelectedMeetingId(list[0].meeting_id);
-          } else if (list?.length === 0) {
-            setSelectedMeetingId('');
-            setDetail(null);
-          }
+          setSelectedMeetingId((prev) => {
+            if (!list?.length) {
+              setDetail(null);
+              return '';
+            }
+            return prev && list.some((m) => m.meeting_id === prev) ? prev : list[0].meeting_id;
+          });
         }
       } catch (err) {
         if (!cancelled) setError(err.message);
@@ -37,7 +39,7 @@ export function MeetingRoomView({ routeParams }) {
     return () => {
       cancelled = true;
     };
-  }, [taskFilter, selectedMeetingId]);
+  }, [taskFilter]);
 
   useEffect(() => {
     if (!selectedMeetingId) return;
@@ -132,6 +134,7 @@ export function MeetingRoomView({ routeParams }) {
                     return (
                       <li key={t.turn_id} className={turnToneClass}>
                         <div className="row-title">
+                          <AgentAvatar agentId={t.speaker_agent_id} name={t.speaker_agent_id} size="sm" />
                           <strong>{t.speaker_agent_id}</strong>
                           <StatusBadge status={t.kind} />
                           <span className="muted-text tabular-nums">Vòng {t.round_number}</span>

@@ -23,7 +23,12 @@ export function ApprovalCenterView({ routeParams }) {
   async function handleDecision(approvalId, decision) {
     setError(null);
     setFeedback(null);
-    const reason = (reasonByApproval[approvalId] || 'Đã rà soát và quyết định bởi người vận hành').trim();
+    const entered = (reasonByApproval[approvalId] || '').trim();
+    if (decision === 'REJECTED' && !entered) {
+      setError('Vui lòng nhập hoặc chọn lý do từ chối trước khi xác nhận.');
+      return;
+    }
+    const reason = entered || 'Đã rà soát và quyết định bởi người vận hành';
     try {
       await decideApproval(approvalId, decision, reason);
       setFeedback(`Đã ghi nhận quyết định ${decision} cho ${approvalId}.`);

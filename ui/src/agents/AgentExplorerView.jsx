@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
 import { getStatusExplanation } from '../lib/statusLabels.js';
+import { AgentAvatar } from '../components/AgentAvatar.jsx';
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from '../components/StateBanner.jsx';
 
 export function AgentExplorerView({ routeParams }) {
@@ -132,10 +133,17 @@ export function AgentExplorerView({ routeParams }) {
                     className={selectedAgent?.agent_id === ag.agent_id ? 'list-select active' : 'list-select'}
                     onClick={() => setSelectedAgentId(ag.agent_id)}
                   >
-                    <div>
-                      <strong>{ag.name}</strong> <span className="muted-text mono">({ag.agent_id})</span>
-                      <div className="muted-text">
-                        {ag.department} · {ag.role}
+                    <div className="row-title">
+                      <AgentAvatar
+                        name={ag.name}
+                        agentId={ag.agent_id}
+                        runtimeStatus={ag.runtime_session_status}
+                      />
+                      <div>
+                        <strong>{ag.name}</strong> <span className="muted-text mono">({ag.agent_id})</span>
+                        <div className="muted-text">
+                          {ag.department} · {ag.role}
+                        </div>
                       </div>
                     </div>
                     <div className="badge-stack">
