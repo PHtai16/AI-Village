@@ -339,6 +339,18 @@ class CoordinatorOwnedHandle:
                     with self._lock:
                         self._running = False
                         self._stopped_event.set()
+                    return cb_outcome
+                if wait:
+                    self._stopped_event.wait(timeout=max(0.05, timeout_seconds))
+                if not self.is_running():
+                    return HandleTerminationOutcome(
+                        execution_id=self._execution_id,
+                        confirmed_stopped=True,
+                        already_terminal=cb_outcome.already_terminal,
+                        terminal_status="CANCELLED",
+                        mechanism=cb_outcome.mechanism,
+                        message="Execution handle confirmed stopped after cancellation wait.",
+                    )
                 return cb_outcome
 
         with self._lock:

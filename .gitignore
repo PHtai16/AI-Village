@@ -88,3 +88,7 @@ workspace/**/*
 output/*
 output/**/*
 !output/.gitkeep
+
+# 11. Local 3D reference archives / drafts (not tracked)
+Mô tả văn phòng marketting.md
+kenney_mini-characters.zip

@@ -2558,6 +2558,13 @@ class ApplicationCoordinator:
         )
         latest_t = self._tasks.get_task(task_id)
         latest_r = self._runs.get_run(run_id) if run_id else None
+        if latest_t is not None and latest_t.status == "CANCELLED" and (latest_r is None or latest_r.status == "CANCELLED"):
+            cancel_confirmed = True
+        cancel_msg = (
+            "Cancellation confirmed, lease released, and post-terminal cleanup recorded."
+            if cancel_confirmed
+            else "Cancellation signal sent; waiting for owned process termination."
+        )
         return InterruptCommandResult(
             interrupt_id=incident.interrupt_id,
             incident_id=incident.incident_id,
@@ -2570,7 +2577,7 @@ class ApplicationCoordinator:
             cancel_confirmed=cancel_confirmed,
             lease_released=lease_released,
             cleanup_id=cleanup_id,
-            message="Cancellation confirmed, lease released, and post-terminal cleanup recorded.",
+            message=cancel_msg,
         )
 
     def _handle_block_replan_reassign_interrupt(

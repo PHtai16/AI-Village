@@ -11,6 +11,10 @@ export function MissionControlProvider({ children }) {
   const [notifications, setNotifications] = useState([]);
   const [actionInbox, setActionInbox] = useState([]);
   const [approvals, setApprovals] = useState([]);
+  const [departments, setDepartments] = useState([]);
+  const [agents, setAgents] = useState([]);
+  const [meetings, setMeetings] = useState([]);
+  const [settings, setSettings] = useState(null);
   const [connectionState, setConnectionState] = useState('RECONNECTING');
   const [lastSequence, setLastSequence] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -19,13 +23,17 @@ export function MissionControlProvider({ children }) {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [ov, taskPage, projs, notes, inbox, aprs] = await Promise.all([
+      const [ov, taskPage, projs, notes, inbox, aprs, depts, ags, mtgs, sysSettings] = await Promise.all([
         apiClient.getOverview(),
         apiClient.listTasks({ limit: 200 }),
         apiClient.listProjects(),
         apiClient.listNotifications(false),
         apiClient.listActionInbox(),
         apiClient.listApprovals(),
+        apiClient.listDepartments().catch(() => []),
+        apiClient.listAgents().catch(() => []),
+        apiClient.listMeetings().catch(() => []),
+        apiClient.getSettings().catch(() => null),
       ]);
       setOverview(ov);
       setTasks(taskPage?.items || []);
@@ -33,6 +41,12 @@ export function MissionControlProvider({ children }) {
       setNotifications(notes || []);
       setActionInbox(inbox || []);
       setApprovals(aprs || []);
+      setDepartments(depts || []);
+      setAgents(ags || []);
+      setMeetings(mtgs || []);
+      if (sysSettings) {
+        setSettings(sysSettings);
+      }
       setLastSequence(ov?.latest_sequence_number || 0);
       setError(null);
     } catch (err) {
@@ -44,6 +58,11 @@ export function MissionControlProvider({ children }) {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    const theme = settings?.preferences?.ui_theme === 'contrast' ? 'contrast' : 'light';
+    document.documentElement.dataset.theme = theme;
+  }, [settings]);
 
   const scheduleRefresh = useCallback(() => {
     if (refreshTimerRef.current) return;
@@ -103,6 +122,10 @@ export function MissionControlProvider({ children }) {
         notifications,
         actionInbox,
         approvals,
+        departments,
+        agents,
+        meetings,
+        settings,
         connectionState,
         lastSequence,
         loading,

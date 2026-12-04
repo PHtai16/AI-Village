@@ -5,9 +5,13 @@ from __future__ import annotations
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 import logging
+import mimetypes
 import os
 from pathlib import Path
 from typing import Any, Callable
+
+mimetypes.add_type("model/gltf-binary", ".glb")
+mimetypes.add_type("model/gltf+json", ".gltf")
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse

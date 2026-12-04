@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { apiClient } from '../lib/apiClient.js';
+import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { EmptyState, ErrorState, LoadingState, StatusBadge, formatDateTime } from '../components/StateBanner.jsx';
 
 export function SkillLibraryView() {
+  const { lastSequence } = useMissionControl();
   const [skills, setSkills] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -13,13 +15,13 @@ export function SkillLibraryView() {
       .then((res) => setSkills(res || []))
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
-  }, []);
+  }, [lastSequence]);
 
   if (loading) return <LoadingState label="Đang tải thư viện kỹ năng..." />;
   if (error) return <ErrorState message={error} />;
 
   return (
-    <div className="skills-view">
+    <div className="skills-view" data-component-id="mc.skill_library">
       <div className="page-header">
         <div>
           <h1>Thư viện Kỹ năng (Skill Library)</h1>

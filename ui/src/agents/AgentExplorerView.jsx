@@ -1,40 +1,32 @@
 import { useEffect, useState } from 'react';
-import { apiClient } from '../lib/apiClient.js';
+import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from '../components/StateBanner.jsx';
 
-export function AgentExplorerView() {
-  const [departments, setDepartments] = useState([]);
-  const [agents, setAgents] = useState([]);
-  const [selectedDept, setSelectedDept] = useState('');
-  const [selectedAgentId, setSelectedAgentId] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+export function AgentExplorerView({ routeParams }) {
+  const { departments, agents, loading, error } = useMissionControl();
+  const [selectedDept, setSelectedDept] = useState(routeParams?.get('department') || '');
+  const [selectedAgentId, setSelectedAgentId] = useState(routeParams?.get('agent') || '');
 
   useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      try {
-        const [depts, ags] = await Promise.all([apiClient.listDepartments(), apiClient.listAgents()]);
-        if (!cancelled) {
-          setDepartments(depts || []);
-          setAgents(ags || []);
-          if (ags?.length) setSelectedAgentId(ags[0].agent_id);
-        }
-      } catch (err) {
-        if (!cancelled) setError(err.message);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
+    const paramDept = routeParams?.get('department');
+    const paramAgent = routeParams?.get('agent');
+    if (paramDept !== null && paramDept !== undefined) {
+      setSelectedDept(paramDept);
     }
-    load();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    if (paramAgent) {
+      setSelectedAgentId(paramAgent);
+    }
+  }, [routeParams]);
 
-  if (loading) return <LoadingState label="Đang tải danh mục phòng ban và nhân sự..." />;
-  if (error) return <ErrorState message={error} />;
+  useEffect(() => {
+    if (!selectedAgentId && agents.length > 0) {
+      setSelectedAgentId(agents[0].agent_id);
+    }
+  }, [agents, selectedAgentId]);
+
+  if (loading && departments.length === 0) return <LoadingState label="Đang tải danh mục phòng ban và nhân sự..." />;
+  if (error && departments.length === 0) return <ErrorState message={error} />;
 
   const visibleAgents = selectedDept ? agents.filter((a) => a.department === selectedDept) : agents;
   const selectedAgent = agents.find((a) => a.agent_id === selectedAgentId) || visibleAgents[0] || null;
