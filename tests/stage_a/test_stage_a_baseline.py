@@ -330,7 +330,7 @@ def test_templates_not_duplicated_and_no_secret_leaks(stage_a_markdown_files: li
 
 
 def test_ui_minimal_scaffold_contract() -> None:
-    """Verify minimal React + Vite scaffold in ui/ without 3D or fake runtime claims."""
+    """Verify React + Vite 2D Mission Control UI in ui/ without 3D dependencies."""
     ui_dir = REPO_ROOT / "ui"
     pkg_path = ui_dir / "package.json"
     assert pkg_path.is_file()
@@ -352,4 +352,5 @@ def test_ui_minimal_scaffold_contract() -> None:
 
     with app_path.open("r", encoding="utf-8") as handle:
         app_text = handle.read()
-    assert "Runtime chưa được kết nối" in app_text
+    assert "MissionControlProvider" in app_text
+    assert "AppShell" in app_text

@@ -75,7 +75,9 @@ python -m pytest tests/storage/test_p08_01_02_artifact_vault.py tests/storage/te
 python -m pytest tests/integration/test_stage_e_cross_stage_sync.py -v
 python -m pytest tests/integration/test_phase_11_gate_g_acceptance.py -v
 python -m pytest tests/api -v
+python -m pytest tests/integration/test_phase_13_gate_h_ui_e2e.py -v -rs
 python -m pytest tests/tools -v
+$env:AI_VILLAGE_RUN_LIVE="1"; python -m pytest tests/integration/test_phase_13_gate_h_ui_e2e.py -k live -v
 $env:AI_VILLAGE_RUN_LIVE="1"; python -m pytest tests/tools/test_code_and_mcp_tools.py -k live -v
 $env:CREWAI_DISABLE_TELEMETRY="true"; $env:OTEL_SDK_DISABLED="true"; .runtime/crewai-bench-venv/Scripts/python.exe -m pytest tests/benchmarks/p03_02/test_crewai_evaluation_unit.py -v
 ```

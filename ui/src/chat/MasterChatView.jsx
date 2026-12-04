@@ -1,0 +1,390 @@
+import { useCallback, useEffect, useState } from 'react';
+import { apiClient } from '../lib/apiClient.js';
+import { useMissionControl } from '../lib/missionControlStore.jsx';
+import { navigateTo } from '../lib/routes.js';
+import { EmptyState, ErrorState, LoadingState, StatusBadge, formatDateTime } from '../components/StateBanner.jsx';
+
+export function MasterChatView({ routeParams }) {
+  const { projects, tasks, refreshAll, lastSequence } = useMissionControl();
+  const [conversations, setConversations] = useState([]);
+  const [selectedConvId, setSelectedConvId] = useState('');
+  const [convDetail, setConvDetail] = useState(null);
+  const [activeTaskId, setActiveTaskId] = useState(routeParams.get('task') || '');
+  const [taskDetail, setTaskDetail] = useState(null);
+  const [checklist, setChecklist] = useState(null);
+  const [timeline, setTimeline] = useState([]);
+
+  const [message, setMessage] = useState('');
+  const [title, setTitle] = useState('');
+  const [projectId, setProjectId] = useState('');
+  const [attachmentRef, setAttachmentRef] = useState('');
+  const [attachments, setAttachments] = useState([]);
+  const [executeMode, setExecuteMode] = useState('background');
+  const [sending, setSending] = useState(false);
+  const [interruptReason, setInterruptReason] = useState('Người vận hành yêu cầu can thiệp');
+  const [statusMessage, setStatusMessage] = useState(null);
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  const loadConversations = useCallback(async () => {
+    try {
+      const list = await apiClient.listConversations();
+      setConversations(list || []);
+      if (!selectedConvId && list?.length) {
+        setSelectedConvId(list[0].conversation_id);
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedConvId]);
+
+  const loadConversationAndTask = useCallback(async () => {
+    try {
+      if (selectedConvId) {
+        const detail = await apiClient.getConversation(selectedConvId);
+        setConvDetail(detail);
+        const linked = detail?.conversation?.linked_task_ids || [];
+        if (!activeTaskId && linked.length > 0) {
+          setActiveTaskId(linked[linked.length - 1]);
+        }
+      }
+      if (activeTaskId) {
+        const [td, chk, tl] = await Promise.all([
+          apiClient.getTask(activeTaskId),
+          apiClient.getTaskChecklist(activeTaskId),
+          apiClient.getTaskTimeline(activeTaskId),
+        ]);
+        setTaskDetail(td);
+        setChecklist(chk);
+        setTimeline(tl?.entries || []);
+      }
+    } catch (err) {
+      setError(err.message);
+    }
+  }, [selectedConvId, activeTaskId]);
+
+  useEffect(() => {
+    loadConversations();
+  }, [loadConversations]);
+
+  useEffect(() => {
+    loadConversationAndTask();
+  }, [loadConversationAndTask, lastSequence]);
+
+  function addAttachment() {
+    const cleaned = attachmentRef.trim();
+    if (!cleaned || attachments.includes(cleaned)) return;
+    setAttachments((prev) => [...prev, cleaned]);
+    setAttachmentRef('');
+  }
+
+  async function handleSend(e) {
+    e.preventDefault();
+    if (!message.trim()) return;
+    setSending(true);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const res = await apiClient.sendChatMessage({
+        message: message.trim(),
+        title: title.trim() || null,
+        conversation_id: selectedConvId || null,
+        project_id: projectId || null,
+        input_references: attachments,
+        execute_mode: executeMode,
+      });
+      setMessage('');
+      setTitle('');
+      setAttachments([]);
+      if (res.conversation_id) setSelectedConvId(res.conversation_id);
+      if (res.task_id) {
+        setActiveTaskId(res.task_id);
+        const [td, chk, tl] = await Promise.all([
+          apiClient.getTask(res.task_id),
+          apiClient.getTaskChecklist(res.task_id),
+          apiClient.getTaskTimeline(res.task_id),
+        ]);
+        setTaskDetail(td);
+        setChecklist(chk);
+        setTimeline(tl?.entries || []);
+      }
+      setStatusMessage(`Đã gửi yêu cầu tới Master: ${res.task_id} (${res.status}).`);
+      await refreshAll();
+      await loadConversations();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleInterrupt(action) {
+    if (!activeTaskId) return;
+    setError(null);
+    try {
+      const res = await apiClient.interruptTask(activeTaskId, {
+        action,
+        run_id: taskDetail?.active_run_id || null,
+        conversation_id: selectedConvId || null,
+        reason: interruptReason.trim() || `Operator ${action}`,
+      });
+      setStatusMessage(`Tín hiệu ${action}: ${res.status} — ${res.message}`);
+      await refreshAll();
+      await loadConversationAndTask();
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <div className="chat-layout" data-component-id="mc.master_desk">
+      <div className="page-header">
+        <div>
+          <h1>Chat với Master &amp; Điều khiển Tác vụ</h1>
+          <p className="muted-text">
+            Giao việc gắn Project/Conversation, theo dõi kế hoạch checklist, stream sự kiện realtime và can thiệp an toàn.
+          </p>
+        </div>
+      </div>
+
+      {error ? <ErrorState message={error} /> : null}
+      {statusMessage ? <div className="state-box state-info">{statusMessage}</div> : null}
+
+      <div className="chat-grid">
+        {/* Danh sách phiên hội thoại */}
+        <section className="panel" aria-label="Lịch sử phiên hội thoại">
+          <div className="panel-header">
+            <h2>Phiên hội thoại</h2>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                setSelectedConvId('');
+                setConvDetail(null);
+              }}
+            >
+              + Phiên mới
+            </button>
+          </div>
+          {loading ? (
+            <LoadingState />
+          ) : conversations.length === 0 ? (
+            <EmptyState title="Chưa có phiên hội thoại" description="Gửi tin nhắn đầu tiên để tạo phiên." />
+          ) : (
+            <ul className="compact-list">
+              {conversations.map((cv) => (
+                <li key={cv.conversation_id}>
+                  <button
+                    type="button"
+                    className={cv.conversation_id === selectedConvId ? 'list-select active' : 'list-select'}
+                    onClick={() => {
+                      setSelectedConvId(cv.conversation_id);
+                      const lastTask = cv.linked_task_ids?.[cv.linked_task_ids.length - 1];
+                      if (lastTask) setActiveTaskId(lastTask);
+                    }}
+                  >
+                    <strong>{cv.title || cv.conversation_id}</strong>
+                    <span className="muted-text">{cv.linked_task_ids?.length || 0} nhiệm vụ</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {convDetail?.turns?.length ? (
+            <div className="conv-turns">
+              <h3>Lịch sử tin nhắn</h3>
+              {convDetail.turns.map((turn) => (
+                <div key={turn.turn_id} className={`chat-bubble role-${turn.speaker_role}`}>
+                  <div className="bubble-meta">
+                    <strong>{turn.speaker_id}</strong> · {formatDateTime(turn.created_at)}
+                  </div>
+                  <div>{turn.content}</div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </section>
+
+        {/* Gửi yêu cầu & Điều khiển */}
+        <section className="panel" aria-label="Giao việc và điều khiển">
+          <h2>Giao việc cho Master</h2>
+          <form className="stack-form" onSubmit={handleSend}>
+            <div className="form-row-2">
+              <label>
+                Dự án (Project)
+                <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+                  <option value="">Không gắn project</option>
+                  {projects.map((p) => (
+                    <option key={p.project_id} value={p.project_id}>
+                      {p.name || p.project_id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Chế độ chạy
+                <select value={executeMode} onChange={(e) => setExecuteMode(e.target.value)}>
+                  <option value="background">Chạy nền realtime (SSE)</option>
+                  <option value="sync">Chạy đồng bộ</option>
+                  <option value="queue">Chỉ đưa vào hàng đợi</option>
+                </select>
+              </label>
+            </div>
+            <label>
+              Tiêu đề ngắn (tùy chọn)
+              <input
+                type="text"
+                placeholder="Ví dụ: Tạo báo cáo kiểm định quý 4"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            </label>
+            <label>
+              Nội dung yêu cầu
+              <textarea
+                rows={4}
+                required
+                placeholder="Mô tả rõ mục tiêu, tệp đầu vào hoặc tiêu chí nghiệm thu..."
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+              />
+            </label>
+            <div className="attach-row">
+              <input
+                type="text"
+                placeholder="Đường dẫn tệp tham chiếu trong workspace/ (tùy chọn)"
+                value={attachmentRef}
+                onChange={(e) => setAttachmentRef(e.target.value)}
+              />
+              <button type="button" className="btn btn-secondary btn-sm" onClick={addAttachment}>
+                Đính kèm
+              </button>
+            </div>
+            {attachments.length > 0 ? (
+              <div className="chip-row">
+                {attachments.map((att) => (
+                  <span key={att} className="chip">
+                    {att}
+                    <button
+                      type="button"
+                      className="chip-x"
+                      onClick={() => setAttachments((prev) => prev.filter((x) => x !== att))}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            <button type="submit" className="btn btn-primary" disabled={sending}>
+              {sending ? 'Đang gửi...' : 'Gửi cho Master'}
+            </button>
+          </form>
+
+          {/* Task đang theo dõi */}
+          <hr className="divider" />
+          <div className="panel-header">
+            <h3>Theo dõi Tác vụ &amp; Can thiệp</h3>
+            <select
+              aria-label="Chọn nhiệm vụ đang theo dõi"
+              value={activeTaskId}
+              onChange={(e) => setActiveTaskId(e.target.value)}
+            >
+              <option value="">-- Chọn Task --</option>
+              {tasks.map((t) => (
+                <option key={t.task_id} value={t.task_id}>
+                  {t.title} ({t.status})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {taskDetail ? (
+            <div className="task-live-box">
+              <div className="row-title">
+                <StatusBadge status={taskDetail.status} /> <strong>{taskDetail.title}</strong>
+              </div>
+              <div className="muted-text">
+                Task: <code>{taskDetail.task_id}</code> · Checklist:{' '}
+                <strong>
+                  {checklist?.completed_count ?? taskDetail.checklist_completed_count} /{' '}
+                  {checklist?.total_count ?? taskDetail.checklist_total_count} bước
+                </strong>
+              </div>
+
+              {checklist?.items?.length ? (
+                <ul className="compact-list">
+                  {checklist.items.map((step) => (
+                    <li key={step.checklist_item_id} className="list-row">
+                      <span>
+                        <StatusBadge status={step.status} /> {step.title}
+                      </span>
+                      <span className="muted-text">{step.assigned_agent_id || 'Chưa phân công'}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+
+              <div className="interrupt-controls">
+                <input
+                  type="text"
+                  aria-label="Lý do can thiệp"
+                  value={interruptReason}
+                  onChange={(e) => setInterruptReason(e.target.value)}
+                />
+                <div className="row-actions">
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleInterrupt('PAUSE')}>
+                    Tạm dừng (Pause)
+                  </button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleInterrupt('RESUME')}>
+                    Tiếp tục (Resume)
+                  </button>
+                  <button type="button" className="btn btn-danger btn-sm" onClick={() => handleInterrupt('CANCEL')}>
+                    Hủy (Cancel)
+                  </button>
+                </div>
+              </div>
+
+              <div className="deep-links">
+                <button
+                  type="button"
+                  className="btn-link"
+                  onClick={() => navigateTo(`#/tasks?task=${encodeURIComponent(taskDetail.task_id)}&tab=checklist`)}
+                >
+                  Mở Checklist đầy đủ
+                </button>
+                <button
+                  type="button"
+                  className="btn-link"
+                  onClick={() => navigateTo(`#/vault?task=${encodeURIComponent(taskDetail.task_id)}`)}
+                >
+                  Mở Artifact &amp; QA
+                </button>
+              </div>
+
+              {timeline.length > 0 ? (
+                <div className="mini-stream">
+                  <h4>Stream sự kiện nhiệm vụ ({timeline.length})</h4>
+                  <ul className="timeline-list">
+                    {timeline.slice(-6).reverse().map((ev) => (
+                      <li key={ev.event_id} className="timeline-item">
+                        <span className="seq-tag">#{ev.sequence_number}</span>
+                        <span className="mono">{ev.event_type}</span>
+                        <span>{ev.summary}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <EmptyState title="Chưa chọn Task để theo dõi" />
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
