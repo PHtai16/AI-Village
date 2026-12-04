@@ -28,6 +28,7 @@
 
 ## 3. Kết quả kiểm chứng
 
-- **Build production (`ui/`):** `npm run build` đóng gói thành công `56 modules` thành `dist/index.html`, `dist/assets/index-Be7tTU86.css` và `dist/assets/index-DkHefaT0.js` trong `3.61s`.
+- **Build production (`ui/`):** `npm run build` đóng gói thành công `56 modules` thành `dist/index.html`, `dist/assets/index-Be7tTU86.css` và `dist/assets/index-DkHefaT0.js` trong `3.98s`.
 - **Bộ kiểm thử Gate I + Sửa lỗi Runtime + Stage A:** `python -m pytest tests/integration/test_phase_14_gate_i_village3d_e2e.py tests/runtime/test_phase_11_5_runtime_fixes.py tests/stage_a/test_stage_a_baseline.py -v` đạt **12 passed in 64.39s**, xác minh HTTP `.glb` trả `model/gltf-binary`, 9 cụm phòng ban và 10 nhân sự `IDLE` khi chưa có việc, deep-link tới Agent Explorer, giao việc qua Bàn Master trong Drawer 3D đồng bộ Meeting Room 2D, Artifact Cabinet, `Không có dữ liệu từ Provider`, giữ nguyên dữ liệu sau reload, chế độ Eco + Bản đồ 2D dự phòng và zero secret trên trình duyệt.
+- **Kiểm chứng toàn kho sau bản build cuối (commit `1adffab`, `be03fb1`):** `python -m pytest tests -q -rs` đạt **388 passed, 46 skipped in 213.69s (0:03:33)** kèm `git diff --check` sạch; 46 ca skip thuộc các nhóm opt-in `AI_VILLAGE_RUN_LIVE=1`, `crewai` và Docker sandbox live.
 - **Tổng kết mở khóa:** Đủ điều kiện đóng **PHASE 14 (`Gate I: PASS — OFFLINE_BROWSER_E2E_VERIFIED`)** và mở khóa **CHẶNG I — PHASE 15 (`P15.01`)**.
