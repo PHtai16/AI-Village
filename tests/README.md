@@ -76,6 +76,7 @@ python -m pytest tests/integration/test_stage_e_cross_stage_sync.py -v
 python -m pytest tests/integration/test_phase_11_gate_g_acceptance.py -v
 python -m pytest tests/api -v
 python -m pytest tests/integration/test_phase_13_gate_h_ui_e2e.py -v -rs
+python -m pytest tests/integration/test_phase_14_gate_i_village3d_e2e.py -v
 python -m pytest tests/tools -v
 $env:AI_VILLAGE_RUN_LIVE="1"; python -m pytest tests/integration/test_phase_13_gate_h_ui_e2e.py -k live -v
 $env:AI_VILLAGE_RUN_LIVE="1"; python -m pytest tests/tools/test_code_and_mcp_tools.py -k live -v

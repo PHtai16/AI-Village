@@ -1,5 +1,6 @@
 export const NAV_ROUTES = [
   { id: 'home', path: '#/home', label: 'Tổng quan', icon: 'home' },
+  { id: 'village', path: '#/village', label: 'Làng Văn phòng 3D', icon: 'village' },
   { id: 'chat', path: '#/chat', label: 'Chat Master', icon: 'chat' },
   { id: 'tasks', path: '#/tasks', label: 'Công việc & Kanban', icon: 'tasks' },
   { id: 'agents', path: '#/agents', label: 'Nhân sự & Phòng ban', icon: 'agents' },

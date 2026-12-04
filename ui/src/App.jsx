@@ -11,9 +11,12 @@ import { MissionControlProvider } from './lib/missionControlStore.jsx';
 import { parseHashRoute } from './lib/routes.js';
 import { MeetingRoomView } from './meetings/MeetingRoomView.jsx';
 import { VaultView } from './vault/VaultView.jsx';
+import { Village3DView } from './village3d/Village3DView.jsx';
 
 function ActivePage({ route, params }) {
   switch (route) {
+    case 'village':
+      return <Village3DView routeParams={params} />;
     case 'chat':
       return <MasterChatView routeParams={params} />;
     case 'tasks':

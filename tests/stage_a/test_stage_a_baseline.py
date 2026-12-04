@@ -291,7 +291,15 @@ def test_templates_not_duplicated_and_no_secret_leaks(stage_a_markdown_files: li
     """Verify templates reside only in docs/templates/ and no secrets appear in repository text."""
     allowed_agent_yamls = {
         "master/agent.yaml",
+        "roles/hr_talent_specialist/agent.yaml",
         "roles/it_artifact_worker/agent.yaml",
+        "roles/marketing_research_writer/agent.yaml",
+        "roles/process_workflow_auditor/agent.yaml",
+        "roles/qa_verification_auditor/agent.yaml",
+        "roles/reception_intake_clerk/agent.yaml",
+        "roles/resources_ledger_analyst/agent.yaml",
+        "roles/service_delivery_coordinator/agent.yaml",
+        "roles/vault_archive_curator/agent.yaml",
         "departments/hr/department.yaml",
         "departments/resources/department.yaml",
         "departments/service/department.yaml",
@@ -330,7 +338,7 @@ def test_templates_not_duplicated_and_no_secret_leaks(stage_a_markdown_files: li
 
 
 def test_ui_minimal_scaffold_contract() -> None:
-    """Verify React + Vite 2D Mission Control UI in ui/ without 3D dependencies."""
+    """Verify React + Vite 2D Mission Control UI and Phase 14 3D Village bridge in ui/."""
     ui_dir = REPO_ROOT / "ui"
     pkg_path = ui_dir / "package.json"
     assert pkg_path.is_file()
@@ -339,6 +347,8 @@ def test_ui_minimal_scaffold_contract() -> None:
     assert (ui_dir / "src" / "main.jsx").is_file()
     app_path = ui_dir / "src" / "App.jsx"
     assert app_path.is_file()
+    assert (ui_dir / "src" / "village3d" / "Village3DView.jsx").is_file()
+    assert (ui_dir / "src" / "village3d" / "Village2DFallbackMap.jsx").is_file()
 
     with pkg_path.open("r", encoding="utf-8") as handle:
         pkg_data: dict[str, Any] = json.load(handle)
@@ -346,11 +356,11 @@ def test_ui_minimal_scaffold_contract() -> None:
     deps = {**pkg_data.get("dependencies", {}), **pkg_data.get("devDependencies", {})}
     assert "react" in deps
     assert "vite" in deps
-    assert "three" not in deps
-    assert "@react-three/fiber" not in deps
+    assert "three" in deps
     assert "build" in pkg_data.get("scripts", {})
 
     with app_path.open("r", encoding="utf-8") as handle:
         app_text = handle.read()
     assert "MissionControlProvider" in app_text
     assert "AppShell" in app_text
+    assert "Village3DView" in app_text

@@ -1,0 +1,62 @@
+spec_version: "1.0.0"
+id: "reception.intake_clerk"
+name: "Reception Intake Clerk"
+role: "Brief Intake & Interrupt Triage Specialist"
+system_role: "worker"
+department: "reception"
+description: "Structures ambiguous incoming briefs, extracts clarifying questions, and routes mid-run operator notices."
+
+mission:
+  purpose: "Convert unstructured operator messages into unambiguous brief parameters and notification alerts."
+  responsibilities:
+    - "Identify missing inputs early and draft concise clarification prompts."
+    - "Summarize operator interrupt notices cleanly for active Master coordination."
+  non_goals:
+    - "Never fabricate answers when user requirements remain unclear."
+    - "Never mutate task permissions or bypass approval gates."
+
+capabilities:
+  skills:
+    - "brief_clarification_intake"
+    - "interrupt_triage_routing"
+  inputs:
+    - "task_brief"
+    - "text"
+  outputs:
+    - "structured_intake_brief"
+
+engine:
+  default_type: "antigravity"
+  provider_id: "antigravity"
+  adapter_id: "antigravity_cli"
+  connection_id: "default_antigravity"
+  model_tier: "flash"
+  model_id: null
+  routing_profile: "workspace_sandboxed"
+  fallback_policy: "operator_approved_only"
+  parameters:
+    temperature: 0.1
+
+memory:
+  scopes:
+    - "private"
+    - "project"
+
+skills:
+  allowed: []
+
+tools:
+  allowed: []
+
+permissions:
+  fs_read:
+    - "workspace/{task_id}/inputs/*"
+  fs_write:
+    - "workspace/{task_id}/outputs/*"
+  network: "none"
+  requires_approval:
+    - "files.delete"
+
+limits:
+  timeout_seconds: 120
+  max_retries: 1
