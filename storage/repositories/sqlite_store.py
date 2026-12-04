@@ -640,6 +640,32 @@ class SQLiteRunRepository:
             ).fetchall()
             return [_row_to_run(row) for row in rows]
 
+    def list_runs(
+        self,
+        *,
+        task_id: str | None = None,
+        status: str | None = None,
+        limit: int = 200,
+    ) -> list[Run]:
+        """List Runs optionally filtered by Task and Status, ordered newest first."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if task_id is not None:
+            clauses.append("task_id = ?")
+            params.append(task_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        params.append(max(1, min(int(limit), 1000)))
+        query = (
+            f"SELECT * FROM runs {where_sql}"
+            "ORDER BY COALESCE(started_at, '') DESC, run_id DESC LIMIT ?;"
+        )
+        with self._store.open_connection() as conn:
+            rows = conn.execute(query, tuple(params)).fetchall()
+            return [_row_to_run(row) for row in rows]
+
     def save_run_state_on_connection(
         self,
         conn: sqlite3.Connection,
@@ -936,6 +962,16 @@ class SQLiteMetadataRepository:
                 (project_id,),
             ).fetchone()
             return ProjectRef.model_validate(dict(row)) if row is not None else None
+
+    def list_projects(self, *, limit: int = 200) -> list[ProjectRef]:
+        """List stored ProjectRef grouping records ordered deterministically."""
+        capped = max(1, min(int(limit), 1000))
+        with self._store.open_connection() as conn:
+            rows = conn.execute(
+                "SELECT project_id, name, description FROM projects ORDER BY project_id ASC LIMIT ?;",
+                (capped,),
+            ).fetchall()
+            return [ProjectRef.model_validate(dict(row)) for row in rows]
 
     def save_checklist_item(self, item: ChecklistItem) -> ChecklistItem:
         """Persist a ChecklistItem tied to an existing Task without bypassing completion guards."""
@@ -1406,6 +1442,108 @@ class SQLiteMetadataRepository:
                     (provider_id, connection_id),
                 ).fetchone()
                 return _row_to_engine_connection(row) if row is not None else None
+
+    def mark_notification_read(
+        self,
+        notification_id: str,
+        *,
+        read_by: str,
+        read_at: datetime,
+    ) -> bool:
+        """Record idempotent read acknowledgement for an existing notification."""
+        with self._store.open_connection() as conn:
+            with sqlite_transaction(conn, immediate=True):
+                exists = conn.execute(
+                    "SELECT 1 FROM notifications WHERE notification_id = ?;",
+                    (notification_id,),
+                ).fetchone()
+                if exists is None:
+                    return False
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO notification_reads (notification_id, read_by, read_at)
+                    VALUES (?, ?, ?);
+                    """,
+                    (notification_id, read_by, read_at.isoformat()),
+                )
+                return True
+
+    def list_notification_read_map(self) -> dict[str, tuple[str, str]]:
+        """Return mapping ``notification_id -> (read_by, read_at_iso)``."""
+        with self._store.open_connection() as conn:
+            rows = conn.execute(
+                "SELECT notification_id, read_by, read_at FROM notification_reads;"
+            ).fetchall()
+            return {
+                str(r["notification_id"]): (str(r["read_by"]), str(r["read_at"]))
+                for r in rows
+            }
+
+    def get_app_setting(self, key: str) -> dict[str, Any] | None:
+        """Fetch one persisted non-secret application setting record."""
+        with self._store.open_connection() as conn:
+            row = conn.execute(
+                "SELECT setting_key, value_json, updated_by, updated_at FROM app_settings WHERE setting_key = ?;",
+                (key,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "key": str(row["setting_key"]),
+                "value": json.loads(str(row["value_json"])),
+                "updated_by": str(row["updated_by"]),
+                "updated_at": str(row["updated_at"]),
+            }
+
+    def list_app_settings(self) -> dict[str, dict[str, Any]]:
+        """Return all persisted non-secret application settings keyed by setting_key."""
+        with self._store.open_connection() as conn:
+            rows = conn.execute(
+                "SELECT setting_key, value_json, updated_by, updated_at FROM app_settings ORDER BY setting_key ASC;"
+            ).fetchall()
+            return {
+                str(row["setting_key"]): {
+                    "value": json.loads(str(row["value_json"])),
+                    "updated_by": str(row["updated_by"]),
+                    "updated_at": str(row["updated_at"]),
+                }
+                for row in rows
+            }
+
+    def upsert_app_setting(
+        self,
+        key: str,
+        value: Any,
+        *,
+        updated_by: str,
+        updated_at: datetime,
+    ) -> dict[str, Any]:
+        """Persist a validated non-secret application setting atomically."""
+        try:
+            reject_secret_text(key, "setting_key")
+            validate_safe_payload({"key": key, "value": value}, "app_setting")
+        except ValueError as exc:
+            raise SecretViolationError(f"Rejected unsafe app setting '{key}': {exc}", entity_id=key) from exc
+        serialized = _json_dumps(value)
+        with self._store.open_connection() as conn:
+            with sqlite_transaction(conn, immediate=True):
+                conn.execute(
+                    """
+                    INSERT INTO app_settings (setting_key, value_json, updated_by, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(setting_key) DO UPDATE SET
+                        value_json = excluded.value_json,
+                        updated_by = excluded.updated_by,
+                        updated_at = excluded.updated_at;
+                    """,
+                    (key, serialized, updated_by, updated_at.isoformat()),
+                )
+        return {
+            "key": key,
+            "value": value,
+            "updated_by": updated_by,
+            "updated_at": updated_at.isoformat(),
+        }
 
 
 class SQLiteRepositoryStore:

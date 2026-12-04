@@ -457,8 +457,441 @@ class ProcessHandoffStatusDTO(BaseModel):
     retrospective_status: Literal["DELIVERED_TO_PROCESS", "PENDING_PROCESS_LINK", "NONE"] = "NONE"
 
 
+class ProjectSummaryDTO(BaseModel):
+    """Organizational Project grouping summary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: ProjectId
+    name: str | None = None
+    description: str | None = None
+    task_count: int = Field(default=0, ge=0)
+
+
+class ChecklistItemDTO(BaseModel):
+    """Single Task checklist step DTO without fabricated percentage."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    checklist_item_id: str
+    task_id: TaskId
+    title: str
+    description: str | None = None
+    assigned_agent_id: AgentId | None = None
+    status: str
+    order_index: int = Field(ge=0)
+    evidence_reference: str | None = None
+    created_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class TaskChecklistDTO(BaseModel):
+    """Task checklist board DTO showing exact integer counts (no guessed %)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: TaskId
+    completed_count: int = Field(ge=0)
+    total_count: int = Field(ge=0)
+    items: list[ChecklistItemDTO] = Field(default_factory=list)
+
+
+class TaskTimingDTO(BaseModel):
+    """Truthful Task execution timing computed solely from persisted timestamps and EventJournal."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: TaskId
+    status: TaskStatus
+    created_at: datetime | None = None
+    started_at: datetime | None = None
+    updated_at: datetime | None = None
+    finished_at: datetime | None = None
+    elapsed_ms: int | None = None
+    waiting_approval_ms: int = Field(default=0, ge=0)
+    blocked_ms: int = Field(default=0, ge=0)
+    is_running: bool = False
+    is_terminal: bool = False
+
+
+class NotificationItemDTO(BaseModel):
+    """Read-only system/task notification item with read-state and deep-link."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    notification_id: str
+    task_id: TaskId | None = None
+    run_id: RunId | None = None
+    event_id: str
+    severity: Literal["INFO", "WARNING", "ERROR", "CRITICAL"]
+    notification_type: str
+    read: bool = False
+    read_at: datetime | None = None
+    target_path: str
+    created_at: datetime
+
+
+class ActionInboxItemDTO(BaseModel):
+    """Operator-decision item strictly separated from read-only notifications."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    item_id: str
+    kind: Literal["APPROVAL", "CLARIFICATION", "QA_FAILURE", "BLOCKED_TASK", "CONFIG_ISSUE"]
+    title: str
+    summary: str
+    severity: Literal["INFO", "WARNING", "ERROR", "CRITICAL"]
+    task_id: TaskId | None = None
+    run_id: RunId | None = None
+    target_id: str
+    target_path: str
+    required_action: str
+    created_at: datetime
+
+    @field_validator("title", "summary")
+    @classmethod
+    def _scrub_inbox(cls, value: str) -> str:
+        return redact_secrets(value)
+
+
+class ApprovalItemDTO(BaseModel):
+    """Human Approval Gate item DTO without raw policy internals."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    approval_id: str
+    requester_id: str
+    requester_kind: str
+    action: str
+    target_resource: str
+    task_id: TaskId | None = None
+    run_id: RunId | None = None
+    risk_summary: str
+    status: Literal["PENDING", "APPROVED", "REJECTED", "EXPIRED", "CONSUMED"]
+    requested_at: datetime
+    expires_at: datetime | None = None
+    decided_at: datetime | None = None
+    decided_by: str | None = None
+    decision_reason: str | None = None
+    consumed_at: datetime | None = None
+
+
+class DepartmentSummaryDTO(BaseModel):
+    """Department manifest summary without implying automatic tool grants."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    department_id: str
+    name: str
+    description: str
+    purpose: str
+    status: str
+    supported_capabilities: list[str] = Field(default_factory=list)
+    agent_ids: list[AgentId] = Field(default_factory=list)
+
+
+class AgentExplorerItemDTO(BaseModel):
+    """Agent explorer DTO strictly separating static Registry from live runtime Session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: AgentId
+    name: str
+    role: str
+    department: str
+    system_role: str
+    description: str
+    capabilities: list[str] = Field(default_factory=list)
+    registration_status: str
+    active_revision: int = Field(ge=1)
+    provider_id: str
+    model_id: str | None = None
+    connection_id: str | None = None
+    runtime_session_id: SessionId | None = None
+    runtime_session_status: str | None = None
+    assigned_task_id: TaskId | None = None
+    reconciliation_required: bool = False
+
+
+class MeetingTurnDTO(BaseModel):
+    """Structured meeting turn DTO."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    turn_id: str
+    speaker_agent_id: AgentId
+    kind: str
+    round_number: int = Field(ge=1)
+    content: str
+    evidence_refs: list[str] = Field(default_factory=list)
+    created_at: datetime
+
+    @field_validator("content")
+    @classmethod
+    def _scrub_turn(cls, value: str) -> str:
+        return redact_secrets(value)
+
+
+class MeetingDecisionDTO(BaseModel):
+    """Master decision recorded in a real meeting."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision_id: str
+    decided_by: AgentId
+    summary: str
+    rationale: str
+    action_items: list[str] = Field(default_factory=list)
+    evidence_refs: list[str] = Field(default_factory=list)
+    created_at: datetime
+
+
+class MeetingConflictDTO(BaseModel):
+    """Structured conflict record linked to a Task/Run."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    conflict_id: str
+    conflict_type: str
+    status: str
+    summary: str
+    detected_at: datetime
+
+
+class MeetingSummaryDTO(BaseModel):
+    """Summary of one persisted Meeting."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    meeting_id: str
+    task_id: TaskId
+    run_id: RunId | None = None
+    topic: str
+    status: str
+    participant_ids: list[AgentId] = Field(default_factory=list)
+    turn_count: int = Field(ge=0)
+    decision_count: int = Field(ge=0)
+    created_at: datetime
+    updated_at: datetime | None = None
+
+
+class MeetingDetailDTO(BaseModel):
+    """Detailed real meeting transcript, objections, decisions, and conflicts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    meeting_id: str
+    task_id: TaskId
+    run_id: RunId | None = None
+    topic: str
+    agenda: list[str] = Field(default_factory=list)
+    status: str
+    participants: list[dict[str, object]] = Field(default_factory=list)
+    turns: list[MeetingTurnDTO] = Field(default_factory=list)
+    decisions: list[MeetingDecisionDTO] = Field(default_factory=list)
+    conflicts: list[MeetingConflictDTO] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime | None = None
+
+
+class SchedulerSnapshotDTO(BaseModel):
+    """Scheduler queue, active leases, quota buckets, and scheduled tasks snapshot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scheduler_active: bool = True
+    buckets: list[dict[str, object]] = Field(default_factory=list)
+    queue_entries: list[dict[str, object]] = Field(default_factory=list)
+    active_leases: list[RunLeaseSummaryDTO] = Field(default_factory=list)
+    schedules: list[dict[str, object]] = Field(default_factory=list)
+
+
+class ResourceBreakdownItemDTO(BaseModel):
+    """Truthful aggregated usage breakdown by provider/connection preserving None."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_id: str
+    connection_id: str | None = None
+    model_id: str | None = None
+    entry_count: int = Field(ge=0)
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+    estimated_cost_usd: float | None = None
+    actual_cost_usd: float | None = None
+    telemetry_status: str
+    cost_source: str
+
+
+class SystemResourceSummaryDTO(BaseModel):
+    """System-wide truthful resource usage, breakdown, reservations, and alerts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: TaskId | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    thinking_tokens: int | None = None
+    cached_tokens: int | None = None
+    total_tokens: int | None = None
+    estimated_cost_usd: float | None = None
+    actual_cost_usd: float | None = None
+    telemetry_status: str
+    cost_source: str
+    ledger_entry_count: int = Field(ge=0)
+    active_reservations_count: int = Field(ge=0)
+    reserved_cost_usd: float | None = None
+    by_provider: list[ResourceBreakdownItemDTO] = Field(default_factory=list)
+    alerts: list[dict[str, object]] = Field(default_factory=list)
+    entries: list[ResourceLedgerItemDTO] = Field(default_factory=list)
+
+
+class EngineStatusItemDTO(BaseModel):
+    """Truthful Engine / Provider / Session health status without fake Online claims."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    connection_id: str
+    provider_id: str
+    adapter_id: str | None = None
+    status: Literal[
+        "CONFIGURED_NOT_CHECKED",
+        "VERIFIED_AVAILABLE",
+        "DEGRADED",
+        "DISCONNECTED",
+        "UNAVAILABLE",
+    ]
+    enabled: bool
+    active_sessions: int = Field(default=0, ge=0)
+    cli_available: bool | None = None
+    credential_status: str
+    detail: str
+    checked_at: datetime | None = None
+
+
+class ProviderConnectionSafeDTO(BaseModel):
+    """Browser-safe Engine Connection DTO strictly omitting credential_ref and raw keys."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    connection_id: str
+    provider_id: str
+    adapter_id: str | None = None
+    display_name: str | None = None
+    default_model_id: str | None = None
+    enabled: bool
+    priority: int = Field(ge=0)
+    quota_scope_note: str
+    credential_status: Literal["CONFIGURED", "MISSING", "NOT_REQUIRED", "UNAVAILABLE"]
+    masked_identifier: str
+    healthy: bool | None = None
+    detail: str
+
+
+class SkillSummaryDTO(BaseModel):
+    """Skill Library entry DTO showing lifecycle state, version, and benchmark/review status."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    skill_id: str
+    name: str
+    version: str
+    category: str
+    status: str
+    is_active_pointer: bool = False
+    description: str
+    updated_at: datetime | None = None
+
+
+class TrashItemDTO(BaseModel):
+    """Trash & Restore item DTO exposing shared-task protection references."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    artifact_id: ArtifactId
+    logical_key: str
+    version: str
+    task_id: TaskId
+    relative_path: str
+    size_bytes: int = Field(ge=0)
+    sha256: str
+    trashed_at: datetime | None = None
+    trashed_by: str | None = None
+    trash_reason: str | None = None
+    referencing_task_ids: list[TaskId] = Field(default_factory=list)
+    shared_with_other_tasks: bool = False
+
+
+class GlobalSearchHitDTO(BaseModel):
+    """Permission-filtered global search result item with deep-link path."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entity_type: Literal["project", "task", "run", "agent", "artifact", "meeting", "skill"]
+    entity_id: str
+    title: str
+    subtitle: str
+    status: str | None = None
+    target_path: str
+
+
+class GlobalSearchResponseDTO(BaseModel):
+    """Global search results container."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: str
+    total: int = Field(ge=0)
+    hits: list[GlobalSearchHitDTO] = Field(default_factory=list)
+
+
+class SystemSettingsDTO(BaseModel):
+    """Persisted non-secret Mission Control settings & Governance policy snapshot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    default_provider_id: str
+    default_connection_id: str
+    default_model_id: str | None = None
+    preferences: dict[str, object] = Field(default_factory=dict)
+    governance_protected_actions: list[str] = Field(default_factory=list)
+
+
+class MissionControlOverviewDTO(BaseModel):
+    """Unified Mission Control Home read model aggregating all 7 priority sections."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    active_tasks: int = Field(ge=0)
+    queued_tasks: int = Field(ge=0)
+    waiting_approval_tasks: int = Field(ge=0)
+    blocked_tasks: int = Field(ge=0)
+    failed_tasks: int = Field(ge=0)
+    completed_tasks: int = Field(ge=0)
+    total_tasks: int = Field(ge=0)
+    active_agents_count: int = Field(ge=0)
+    registered_agents_count: int = Field(ge=0)
+    open_sessions_count: int = Field(ge=0)
+    pending_approvals_count: int = Field(ge=0)
+    action_inbox_count: int = Field(ge=0)
+    unread_notifications_count: int = Field(ge=0)
+    latest_sequence_number: int = Field(ge=0)
+    recent_tasks: list[TaskSummaryDTO] = Field(default_factory=list)
+    recent_deliveries: list[ArtifactDetailDTO] = Field(default_factory=list)
+    recent_timeline: list[TimelineEntry] = Field(default_factory=list)
+    resource_snapshot: SystemResourceSummaryDTO
+    action_required_preview: list[ActionInboxItemDTO] = Field(default_factory=list)
+
+
 __all__ = [
+    "ActionInboxItemDTO",
+    "AgentExplorerItemDTO",
+    "ApprovalItemDTO",
     "ArtifactDetailDTO",
+    "ChecklistItemDTO",
+    "DepartmentSummaryDTO",
+    "EngineStatusItemDTO",
     "GetArtifactQuery",
     "GetProcessHandoffStatusQuery",
     "GetQaResultQuery",
@@ -467,22 +900,41 @@ __all__ = [
     "GetTaskQuery",
     "GetTaskTimelineQuery",
     "GetWorkerStatusQuery",
+    "GlobalSearchHitDTO",
+    "GlobalSearchResponseDTO",
     "ListTasksQuery",
+    "MeetingConflictDTO",
+    "MeetingDecisionDTO",
+    "MeetingDetailDTO",
+    "MeetingSummaryDTO",
+    "MeetingTurnDTO",
+    "MissionControlOverviewDTO",
+    "NotificationItemDTO",
     "ProcessHandoffItemDTO",
     "ProcessHandoffStatusDTO",
+    "ProjectSummaryDTO",
+    "ProviderConnectionSafeDTO",
     "QaEvidenceItemDTO",
     "QaResultDTO",
     "RequestInterruptCommand",
     "RequestInterruptResponse",
+    "ResourceBreakdownItemDTO",
     "ResourceLedgerItemDTO",
     "ResourceUsageDTO",
     "RunDetailDTO",
     "RunLeaseSummaryDTO",
+    "SchedulerSnapshotDTO",
+    "SkillSummaryDTO",
     "SubmitTaskCommand",
     "SubmitTaskResponse",
+    "SystemResourceSummaryDTO",
+    "SystemSettingsDTO",
+    "TaskChecklistDTO",
     "TaskDetailDTO",
     "TaskListPageDTO",
     "TaskSummaryDTO",
     "TaskTimelineDTO",
+    "TaskTimingDTO",
+    "TrashItemDTO",
     "WorkerStatusDTO",
 ]

@@ -121,6 +121,7 @@ class ApplicationContainer:
     command_service: ApplicationCommandService
     read_service: ApplicationReadService
     startup_recovery_report: StartupRecoveryReport | None = None
+    department_manifests: dict[str, Any] = field(default_factory=dict)
 
     def close(self) -> None:
         """Close underlying SQLite pooled connections cleanly."""
@@ -518,6 +519,17 @@ def build_application_container(
         artifact_vault=artifact_vault,
         evidence_vault=evidence_vault,
         permission_manager=permission_manager,
+        approval_repo=store.approvals,
+        collaboration_repo=store.collaboration,
+        skills_repo=store.skills,
+        skill_service=skill_service,
+        provider_manager=provider_manager,
+        engine_registry=engine_registry,
+        department_manifests=dept_manifests,
+        interrupt_repo=store.interrupts,
+        default_provider_id=config.default_provider_id,
+        default_connection_id=config.default_connection_id,
+        default_model_id=config.default_model_id,
     )
 
     logger.info(
@@ -563,6 +575,7 @@ def build_application_container(
         command_service=command_service,
         read_service=read_service,
         startup_recovery_report=recovery_report,
+        department_manifests=dept_manifests,
     )
 
 

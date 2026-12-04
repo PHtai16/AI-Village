@@ -1,0 +1,142 @@
+"""Phase 12 Unified FastAPI Application Factory, Background Task Executor, and Static UI Mount."""
+
+from __future__ import annotations
+
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import asynccontextmanager
+import logging
+import os
+from pathlib import Path
+from typing import Any, Callable
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from api.auth import LocalPolicyAuthResolver
+from api.bootstrap import ApplicationContainer, build_application_container, shutdown_application
+from api.realtime import create_realtime_router
+from api.routes_mission import create_mission_router
+from api.routes_resources import create_resources_vault_router
+from core.runtime.container_contracts import ApplicationConfig
+
+logger = logging.getLogger(__name__)
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class BackgroundTaskExecutor:
+    """Bounded background thread executor running coordinator.execute_pipeline asynchronously."""
+
+    def __init__(self, *, max_workers: int = 2) -> None:
+        self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="aiv-bg")
+        self._futures: set[Future[Any]] = set()
+
+    def submit(self, fn: Callable[[], Any]) -> Future[Any]:
+        def _run() -> Any:
+            try:
+                return fn()
+            except Exception as exc:
+                logger.exception("Background pipeline execution raised unhandled error: %s", exc)
+                raise
+
+        fut = self._pool.submit(_run)
+        self._futures.add(fut)
+        fut.add_done_callback(lambda done: self._futures.discard(done))
+        return fut
+
+    def shutdown(self, *, wait: bool = True) -> None:
+        self._pool.shutdown(wait=wait, cancel_futures=False)
+
+
+def create_api_app(
+    container: ApplicationContainer | None = None,
+    *,
+    config: ApplicationConfig | None = None,
+    auth_resolver: Callable[[Request], Any] | None = None,
+    static_ui_dir: Path | None = None,
+    owns_container: bool | None = None,
+) -> FastAPI:
+    """Create the complete Phase 12 FastAPI application serving Mission Control API, SSE, and optional UI."""
+    resolved_owns = owns_container if owns_container is not None else (container is None)
+    bg_executor = BackgroundTaskExecutor(max_workers=2)
+    resolved_auth = auth_resolver or LocalPolicyAuthResolver()
+
+    state_holder: dict[str, ApplicationContainer | None] = {"container": container}
+
+    def _get_container() -> ApplicationContainer:
+        if state_holder["container"] is None:
+            cfg = config or _default_config_from_env()
+            state_holder["container"] = build_application_container(cfg)
+        return state_holder["container"]
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        _get_container()
+        try:
+            yield
+        finally:
+            bg_executor.shutdown(wait=True)
+            if resolved_owns and state_holder["container"] is not None:
+                shutdown_application(state_holder["container"])
+                state_holder["container"] = None
+
+    app = FastAPI(
+        title="AI Village Mission Control API",
+        version="0.12.0",
+        lifespan=lifespan,
+    )
+    app.state.background_executor = bg_executor
+    app.state.get_container = _get_container
+
+    app.include_router(
+        create_mission_router(
+            _get_container,
+            auth_resolver=resolved_auth,
+            background_submitter=bg_executor.submit,
+        )
+    )
+    app.include_router(create_resources_vault_router(_get_container, auth_resolver=resolved_auth))
+    app.include_router(create_realtime_router(_get_container, auth_resolver=resolved_auth))
+
+    ui_dist = static_ui_dir if static_ui_dir is not None else (REPO_ROOT / "ui" / "dist")
+    if ui_dist.is_dir() and (ui_dist / "index.html").is_file():
+        assets_dir = ui_dist / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="ui-assets")
+
+        @app.get("/", include_in_schema=False)
+        def serve_index() -> FileResponse:
+            return FileResponse(ui_dist / "index.html")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa_fallback(full_path: str) -> Any:
+            if full_path.startswith("api/"):
+                return JSONResponse(status_code=404, content={"detail": {"error_code": "NOT_FOUND", "message": "API endpoint not found."}})
+            candidate = (ui_dist / full_path).resolve()
+            if candidate.is_file() and ui_dist.resolve() in candidate.parents:
+                return FileResponse(candidate)
+            return FileResponse(ui_dist / "index.html")
+
+    return app
+
+
+def _default_config_from_env() -> ApplicationConfig:
+    runtime_dir = Path(os.getenv("AI_VILLAGE_RUNTIME_DIR", str(REPO_ROOT / ".runtime")))
+    db_path = Path(os.getenv("AI_VILLAGE_DB_PATH", str(runtime_dir / "ai_village.db")))
+    return ApplicationConfig(
+        db_path=db_path,
+        workspace_root=Path(os.getenv("AI_VILLAGE_WORKSPACE_ROOT", str(REPO_ROOT / "workspace"))),
+        output_root=Path(os.getenv("AI_VILLAGE_OUTPUT_ROOT", str(REPO_ROOT / "output"))),
+        managed_temp_root=runtime_dir / "tmp",
+        runtime_dir=runtime_dir,
+        agents_dir=REPO_ROOT / "agents",
+        default_provider_id=os.getenv("AI_VILLAGE_DEFAULT_ENGINE", "antigravity"),
+        default_connection_id=os.getenv("AI_VILLAGE_DEFAULT_CONNECTION", "default_antigravity"),
+        auto_migrate=True,
+        enable_startup_recovery=True,
+    )
+
+
+def create_default_app() -> FastAPI:
+    """ASGI entrypoint factory for ``uvicorn api.app:create_default_app --factory``."""
+    return create_api_app()

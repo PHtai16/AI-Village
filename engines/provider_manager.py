@@ -184,6 +184,10 @@ class ProviderManagementService:
 
         if adapter is None:
             detail = f"No EngineAdapter registered for provider '{conn.provider_id}'."
+            if conn.credential_ref is not None:
+                cred_status = (
+                    "CONFIGURED" if self._credentials.is_configured(conn.credential_ref) else "MISSING"
+                )
         else:
             caps = adapter.get_capabilities(conn)
             if adapter.platform_kind == "agent_execution_platform":

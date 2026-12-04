@@ -116,6 +116,32 @@ class SQLiteApprovalRepository:
             ).fetchone()
             return _row_to_approval(row) if row is not None else None
 
+    def list_approvals(
+        self,
+        *,
+        status: str | None = None,
+        task_id: str | None = None,
+        limit: int = 200,
+    ) -> list[ApprovalRequest]:
+        """List ``ApprovalRequest`` rows filtered by status/task ordered newest first."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if task_id is not None:
+            clauses.append("task_id = ?")
+            params.append(task_id)
+        where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        params.append(max(1, min(int(limit), 1000)))
+        query = (
+            f"SELECT * FROM approval_requests {where_sql}"
+            "ORDER BY requested_at DESC, approval_id ASC LIMIT ?;"
+        )
+        with self._store.open_connection() as conn:
+            rows = conn.execute(query, tuple(params)).fetchall()
+            return [_row_to_approval(row) for row in rows]
+
     def update_decision(
         self,
         approval: ApprovalRequest,
