@@ -30,6 +30,7 @@ const STATUS_META = {
   ASSIGNED: { tone: 'info', glyph: '→', labelVi: 'Đã giao việc', descVi: 'Master đã phân công bước cho nhân sự phụ trách.' },
   IN_PROGRESS: { tone: 'info', glyph: '▶', labelVi: 'Đang xử lý', descVi: 'Công việc đang được tiến hành.' },
   OPEN: { tone: 'info', glyph: '◎', labelVi: 'Đang mở', descVi: 'Cuộc họp hoặc cảnh báo đang mở cần theo dõi.' },
+  IN_MEETING: { tone: 'info', glyph: '◎', labelVi: 'Đang họp', descVi: 'Nhân sự đang tham gia phiên họp đa Agent tại Gazebo.' },
   QUEUED: { tone: 'info', glyph: '◷', labelVi: 'Trong hàng đợi', descVi: 'Tác vụ đang xếp hàng chờ tới lượt thực thi.' },
   RECONNECTING: { tone: 'info', glyph: '↻', labelVi: 'Đang kết nối lại', descVi: 'Đang đồng bộ lại luồng sự kiện SSE từ snapshot.' },
   DETERMINISTIC_TEXT_DIFF: { tone: 'info', glyph: '≠', labelVi: 'So sánh văn bản', descVi: 'Đối chiếu khác biệt từng dòng có thể tái lập.' },

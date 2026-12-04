@@ -794,6 +794,7 @@ class MasterPlanningService:
         auth_context: TrustedAuthContext | None,
         timestamp: datetime,
         adapter_id: str | None = None,
+        workspace_path: str | Path | None = None,
         max_json_retries: int = 1,
         approval_id: str | None = None,
         correlation_id: str | None = None,
@@ -835,6 +836,11 @@ class MasterPlanningService:
 
         active_workers = self._active_workers()
         prompt = build_master_planning_prompt(brief, active_workers)
+        effective_workspace = (
+            str(workspace_path)
+            if workspace_path is not None
+            else (str(self._workspace_root) if self._workspace_root is not None else None)
+        )
 
         parsed_payload: MasterEnginePlanPayload | None = None
         last_error: str | None = None
@@ -861,6 +867,7 @@ class MasterPlanningService:
                 connection_id=brief.preferred_connection_id,
                 model_id=brief.preferred_model_id,
                 prompt=attempt_prompt,
+                workspace_path=effective_workspace,
                 capabilities_required=["text_generation"],
                 execution_mode="text",
                 data_locality=(

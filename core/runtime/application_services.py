@@ -408,7 +408,7 @@ class ApplicationReadService:
 
         thinking_vals = [e.thinking_tokens for e in entries if e.thinking_tokens is not None]
         cached_vals = [e.cached_tokens for e in entries if e.cached_tokens is not None]
-        reserved_costs = [r.reserved_cost_usd for r in reservations if r.reserved_cost_usd is not None]
+        reserved_costs = [r.estimated_cost_usd for r in reservations if r.estimated_cost_usd is not None]
 
         if not entries:
             tel_status = "UNAVAILABLE_FROM_PROVIDER"
@@ -1165,7 +1165,7 @@ class ApplicationReadService:
             has_unavail_cost = any(x.cost_source == "UNAVAILABLE_FROM_PROVIDER" for x in entries)
             cost_src = "UNAVAILABLE_FROM_PROVIDER" if has_unavail_cost else entries[-1].cost_source
 
-        reserved_costs = [r.reserved_cost_usd for r in reservations if r.reserved_cost_usd is not None]
+        reserved_costs = [r.estimated_cost_usd for r in reservations if r.estimated_cost_usd is not None]
         item_dtos = [
             ResourceLedgerItemDTO(
                 ledger_entry_id=e.ledger_entry_id,
@@ -1315,12 +1315,12 @@ class ApplicationReadService:
         return [
             SkillSummaryDTO(
                 skill_id=pkg.skill_id,
-                name=pkg.name,
+                name=pkg.frontmatter.name,
                 version=pkg.version,
-                category=pkg.category,
-                status=pkg.status,
+                category=pkg.frontmatter.category,
+                status=pkg.lifecycle_status,
                 is_active_pointer=(active_map.get(pkg.skill_id) == pkg.version),
-                description=redact_secrets(pkg.description),
+                description=redact_secrets(pkg.frontmatter.description),
                 updated_at=pkg.updated_at,
             )
             for pkg in pkgs
@@ -1476,14 +1476,14 @@ class ApplicationReadService:
 
         if entity_type in (None, "skill") and self._skills_repo is not None:
             for s in self._skills_repo.list_packages():
-                if _matches(s.skill_id, s.name, s.category, s.status):
+                if _matches(s.skill_id, s.frontmatter.name, s.frontmatter.category, s.lifecycle_status):
                     hits.append(
                         GlobalSearchHitDTO(
                             entity_type="skill",
                             entity_id=s.skill_id,
-                            title=f"{s.name} ({s.version})",
-                            subtitle=f"{s.category} · {s.skill_id}",
-                            status=s.status,
+                            title=f"{s.frontmatter.name} ({s.version})",
+                            subtitle=f"{s.frontmatter.category} · {s.skill_id}",
+                            status=s.lifecycle_status,
                             target_path=f"#/skills?skill={s.skill_id}",
                         )
                     )

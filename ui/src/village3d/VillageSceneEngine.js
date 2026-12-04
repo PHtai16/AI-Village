@@ -603,7 +603,9 @@ export class VillageSceneEngine {
       entry.beacon.material.emissive.set(
         st.villageState === 'BLOCKED' ? VILLAGE_PALETTE.alertOrange : VILLAGE_PALETTE.runningGreen
       );
-      this._playEntryClip(entry, st.animationClip);
+      if (entry.group.position.distanceTo(entry.targetPos) <= 0.12) {
+        this._playEntryClip(entry, st.animationClip);
+      }
     }
   }
 
@@ -802,7 +804,26 @@ export class VillageSceneEngine {
 
     for (const entry of this.agentEntries.values()) {
       entry.mixer?.update(delta);
-      entry.group.position.lerp(entry.targetPos, Math.min(1, delta * 5));
+      const dx = entry.targetPos.x - entry.group.position.x;
+      const dz = entry.targetPos.z - entry.group.position.z;
+      const horizDist = Math.hypot(dx, dz);
+      const desiredYaw = Number.isFinite(entry.targetYaw) ? entry.targetYaw : 0;
+
+      if (horizDist > 0.12) {
+        const step = Math.min(horizDist, delta * 3.8);
+        entry.group.position.x += (dx / horizDist) * step;
+        entry.group.position.z += (dz / horizDist) * step;
+        entry.group.position.y += (entry.targetPos.y - entry.group.position.y) * Math.min(1, delta * 8);
+        const moveYaw = Math.atan2(dx, dz);
+        const diff = Math.atan2(Math.sin(moveYaw - entry.group.rotation.y), Math.cos(moveYaw - entry.group.rotation.y));
+        entry.group.rotation.y += diff * Math.min(1, delta * 10);
+        this._playEntryClip(entry, 'walk');
+      } else {
+        entry.group.position.copy(entry.targetPos);
+        const diff = Math.atan2(Math.sin(desiredYaw - entry.group.rotation.y), Math.cos(desiredYaw - entry.group.rotation.y));
+        entry.group.rotation.y += diff * Math.min(1, delta * 8);
+        this._playEntryClip(entry, entry.stateData?.animationClip || 'idle');
+      }
       if (entry.beacon.visible) {
         entry.beacon.rotation.y += delta * 2.2;
       }

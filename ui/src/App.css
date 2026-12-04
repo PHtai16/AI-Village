@@ -1392,6 +1392,27 @@ textarea {
     max-width: 100%;
   }
 
+  .tasks-view,
+  .page-header,
+  .page-header > *,
+  .header-controls,
+  .diag-banner,
+  .diag-header,
+  .diag-header > *,
+  .diag-error-callout,
+  .diag-warn-callout {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .header-controls input,
+  .header-controls select {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
   .list-row {
     flex-direction: column;
     align-items: flex-start;

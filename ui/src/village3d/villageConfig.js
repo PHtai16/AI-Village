@@ -361,7 +361,7 @@ export function deriveVillageWorldState({
   });
   const meetingParticipantIds = new Set();
   activeMeetings.forEach((m) => {
-    (m.participant_agent_ids || []).forEach((aid) => meetingParticipantIds.add(aid));
+    (m.participant_ids || m.participant_agent_ids || []).forEach((aid) => meetingParticipantIds.add(aid));
   });
 
   const deptLayouts = computeDepartmentLayout(departments);
