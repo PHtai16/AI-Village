@@ -66,4 +66,4 @@ Bằng cơ chế tách chunk thủ công trong [ui/vite.config.js](file:///C:/Do
 - Báo cáo kiểm toán chi tiết: [docs/reviews/UX_UI_OPTIMIZATION_AUDIT.md](file:///C:/DoCho/AI-Village/docs/reviews/UX_UI_OPTIMIZATION_AUDIT.md)
 - Báo cáo nghiệm thu tổng hợp: [docs/reviews/UX_UI_OPTIMIZATION_REPORT.md](file:///C:/DoCho/AI-Village/docs/reviews/UX_UI_OPTIMIZATION_REPORT.md)
 - Bộ kiểm thử E2E UX mới mở rộng: [tests/quality/test_ux_human_control_e2e.py](file:///C:/DoCho/AI-Village/tests/quality/test_ux_human_control_e2e.py)
-- Mã commit hoàn thiện trên nhánh `main`: `PENDING_COMMIT_SHA`
+- Mã commit hoàn thiện trên nhánh `main`: `8c5baf6` (commit thực thi chính) và commit ghi nhận mã SHA kèm theo
