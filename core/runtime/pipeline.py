@@ -289,6 +289,19 @@ class CoordinatorOwnedHandle:
         """Expose cancellation event observed by cooperative worker steps."""
         return self._cancel_event
 
+    def bind_cancel_callback(
+        self,
+        callback: Callable[[], HandleTerminationOutcome | None],
+    ) -> None:
+        """Attach an active subprocess/adapter cancellation hook while step executes."""
+        with self._lock:
+            self._cancel_callback = callback
+
+    def clear_cancel_callback(self) -> None:
+        """Detach active subprocess/adapter cancellation hook after step completes."""
+        with self._lock:
+            self._cancel_callback = None
+
     def is_running(self) -> bool:
         """Return True while the owned execution has not finished or stopped."""
         with self._lock:

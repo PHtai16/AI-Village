@@ -918,17 +918,26 @@ class AntigravityAdapter:
         request: AntigravityStreamRequest,
         *,
         on_event: Callable[[AntigravityStreamEvent], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        controller: ProcessHandleController | None = None,
     ) -> AntigravityStreamResult:
         """Execute ``agy --output-format stream-json`` and stream normalized events.
 
         Args:
             request: Validated streaming request specifying prompt, workspace, and caps.
             on_event: Optional callback invoked as each normalized event arrives.
+            cancel_event: Optional cooperative cancellation signal.
+            controller: Optional owned process controller for termination propagation.
 
         Returns:
             ``AntigravityStreamResult`` containing ordered events, telemetry, and outcome.
         """
-        return self._execute_stream_request(request, on_event=on_event)
+        return self._execute_stream_request(
+            request,
+            on_event=on_event,
+            cancel_event=cancel_event,
+            controller=controller,
+        )
 
     def _execute_stream_request(
         self,

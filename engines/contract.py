@@ -5,6 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 import re
+import threading
 from typing import TYPE_CHECKING, Any, Callable, Literal
 import uuid
 
@@ -380,6 +381,19 @@ class EngineAdapter(ABC):
         on_event: Callable[[EngineEvent], None] | None = None,
     ) -> EngineResult:
         """Execute a provider-neutral request and return a normalized ``EngineResult``."""
+
+    def execute_cancellable(
+        self,
+        request: EngineRequest,
+        *,
+        connection: EngineConnectionRef | None = None,
+        on_event: Callable[[EngineEvent], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_cancel_controller: Callable[[Callable[[], bool]], None] | None = None,
+    ) -> EngineResult:
+        """Execute with optional cancellation event/hook; defaults to ``execute``."""
+        _ = cancel_event, on_cancel_controller
+        return self.execute(request, connection=connection, on_event=on_event)
 
     def required_capabilities_for_request(self, request: EngineRequest) -> list[CapabilityName]:
         """Determine the ordered deduplicated capabilities required by ``request``."""

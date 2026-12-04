@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from fnmatch import fnmatch
+import inspect
 import logging
 from pathlib import Path, PurePosixPath
 import threading
@@ -73,7 +74,7 @@ from core.orchestration.worker_session_models import (
     WorkerSessionRepository,
     WorkerSessionTransitionRecord,
 )
-from core.tasks.lifecycle import OwnedExecutionHandle, WorkflowLifecycleController
+from core.tasks.lifecycle import HandleTerminationOutcome, OwnedExecutionHandle, WorkflowLifecycleController
 from core.tasks.state_machine import start_task_run, transition_run
 from core.tasks.transitions import (
     TERMINAL_RUN_STATUSES,
@@ -121,6 +122,33 @@ def _normalize_scope_posix(raw_scope: str) -> str:
     """Normalize a workspace-relative scope string to POSIX form without trailing slash."""
     cleaned = raw_scope.strip().replace("\\", "/")
     return PurePosixPath(cleaned).as_posix().rstrip("/")
+
+
+def _resolve_engine_workspace_dir(
+    workspace_root: str | Path,
+    workspace_scope: str,
+    step: PlanStepSpec | None,
+    task_id: str,
+) -> Path:
+    """Resolve an existing/target directory path for ``EngineRequest.workspace_path``."""
+    ws_root = Path(workspace_root)
+    raw_ws = ws_root / workspace_scope
+    norm_scope = _normalize_scope_posix(workspace_scope)
+    task_prefix = f"workspace/{task_id}"
+    if step is not None:
+        for raw_read in step.allowed_read_paths:
+            expanded_read = _normalize_scope_posix(raw_read.replace("{task_id}", task_id)).rstrip("/*")
+            if expanded_read.startswith(f"{task_prefix}/") and not (
+                expanded_read == norm_scope or expanded_read.startswith(f"{norm_scope}/")
+            ):
+                return ws_root / "workspace" / task_id
+        expanded_outputs = {
+            _normalize_scope_posix(p.replace("{task_id}", task_id))
+            for p in step.expected_outputs
+        }
+        if norm_scope in expanded_outputs and not raw_ws.is_dir():
+            return raw_ws.parent
+    return raw_ws
 
 
 def _scope_matches_patterns(
@@ -786,13 +814,19 @@ class WorkerSessionLifecycleService:
             ):
                 data_locality = "local_only"
 
+            engine_ws_dir = _resolve_engine_workspace_dir(
+                request.workspace_root,
+                request.workspace_scope,
+                plan_step,
+                task.task_id,
+            )
             probe_req = EngineRequest(
                 provider_id=resolved_provider,
                 adapter_id=pinned_manifest.engine.adapter_id if pinned_manifest else None,
                 connection_id=conn_ref.connection_id if conn_ref and self._engines.connections.get(conn_ref.connection_id) else None,
                 model_id=resolved_model,
                 prompt=f"preflight probe for {request.step_id}",
-                workspace_path=str(Path(request.workspace_root) / request.workspace_scope),
+                workspace_path=str(engine_ws_dir),
                 execution_mode=request.execution_mode,
                 data_locality=data_locality,
             )
@@ -1283,7 +1317,7 @@ class WorkerSessionLifecycleService:
                             expected_run_version=run_ver,
                         )
                     except Exception as exc:
-                        if getattr(exc, "error_code", None) == "STALE_STATE" and attempt < 2:
+                        if getattr(exc, "error_code", None) in {"STALE_STATE", "STALE_STATE_UPDATE"} and attempt < 2:
                             continue
                         raise
                 raise WorkerSessionError("STALE_RUN_STATE", "Concurrent Run updates exhausted retries during session init.")
@@ -1469,6 +1503,22 @@ class WorkerSessionLifecycleService:
         handoff_packages: Sequence[HandoffContextPackage] = (),
     ) -> EngineRequest:
         """Build an isolated ``EngineRequest`` using only pinned Manifest, Step, and explicit Handoffs."""
+        engine_ws_dir = _resolve_engine_workspace_dir(
+            request.workspace_root,
+            request.workspace_scope,
+            step,
+            request.task_id,
+        )
+        ws_root = Path(request.workspace_root)
+        rel_outputs: list[str] = []
+        for raw_out in step.expected_outputs:
+            expanded_out = raw_out.replace("{task_id}", request.task_id).strip().lstrip("./").replace("\\", "/")
+            abs_out = ws_root / expanded_out
+            try:
+                rel_outputs.append(abs_out.relative_to(engine_ws_dir).as_posix())
+            except ValueError:
+                rel_outputs.append(expanded_out)
+
         pinned_summary = (
             f"Agent: {manifest.id} ({manifest.role})\n"
             f"Mission: {manifest.mission.purpose}\n"
@@ -1477,6 +1527,7 @@ class WorkerSessionLifecycleService:
             f"Task: {request.task_id} | Run: {stored.binding.run_id} | Session: {stored.session.session_id}\n"
             f"Step: {step.step_id}: {step.title}\n"
             f"Objective: {step.description}\n"
+            f"Working Directory Output Paths (relative to cwd): {', '.join(rel_outputs)}\n"
             f"Expected Outputs: {', '.join(step.expected_outputs)}\n"
             f"Acceptance Criteria: {'; '.join(step.acceptance_criteria)}\n"
             f"Workspace Scope: {request.workspace_scope}"
@@ -1510,7 +1561,7 @@ class WorkerSessionLifecycleService:
             model_id=stored.binding.model_id,
             prompt=pinned_summary,
             context=combined_context,
-            workspace_path=str(Path(request.workspace_root) / request.workspace_scope),
+            workspace_path=str(engine_ws_dir),
             timeout_seconds=max(1, min(600, int(round(request.timeout_seconds)))),
             execution_mode=request.execution_mode,
             data_locality=data_locality,
@@ -1772,7 +1823,7 @@ class WorkerSessionLifecycleService:
                     extra_start_events = attempt_start_events
                     break
                 except Exception as exc:
-                    if getattr(exc, "error_code", None) == "STALE_STATE" and attempt < 2:
+                    if getattr(exc, "error_code", None) in {"STALE_STATE", "STALE_STATE_UPDATE"} and attempt < 2:
                         continue
                     raise
         for ev in extra_start_events:
@@ -1824,8 +1875,41 @@ class WorkerSessionLifecycleService:
         engine_result: EngineResult | None = None
         exec_error_code: str | None = None
         exec_error_msg: str | None = None
+        cancel_ev = getattr(execution_handle, "cancel_event", None) if execution_handle is not None else None
+        bind_cb = getattr(execution_handle, "bind_cancel_callback", None) if execution_handle is not None else None
+        clear_cb = getattr(execution_handle, "clear_cancel_callback", None) if execution_handle is not None else None
+
+        def _on_cancel_controller(kill_fn: Callable[[], bool]) -> None:
+            if callable(bind_cb) and execution_handle is not None:
+
+                def _terminate_cb() -> HandleTerminationOutcome:
+                    stopped = bool(kill_fn())
+                    return HandleTerminationOutcome(
+                        execution_id=execution_handle.execution_id,
+                        confirmed_stopped=stopped,
+                        already_terminal=False,
+                        terminal_status="CANCELLED" if stopped else "STILL_RUNNING",
+                        mechanism="win32_job_object" if stopped else "handle_signal",
+                        message=(
+                            "Owned engine subprocess terminated cleanly."
+                            if stopped
+                            else "Timed out waiting for engine subprocess exit."
+                        ),
+                    )
+
+                bind_cb(_terminate_cb)
+
         try:
-            raw_result = self._engines.execute(engine_request, on_event=_on_engine_event)
+            exec_params = inspect.signature(self._engines.execute).parameters
+            if "cancel_event" in exec_params and "on_cancel_controller" in exec_params:
+                raw_result = self._engines.execute(
+                    engine_request,
+                    on_event=_on_engine_event,
+                    cancel_event=cancel_ev,
+                    on_cancel_controller=_on_cancel_controller if callable(bind_cb) else None,
+                )
+            else:
+                raw_result = self._engines.execute(engine_request, on_event=_on_engine_event)
             if raw_result is None or not isinstance(raw_result, EngineResult):
                 exec_error_code = "ENGINE_MISSING_RESULT"
                 exec_error_msg = "EngineAdapter returned empty or invalid EngineResult."
@@ -1838,6 +1922,8 @@ class WorkerSessionLifecycleService:
                 500,
             )
         finally:
+            if callable(clear_cb):
+                clear_cb()
             if execution_handle is not None:
                 with self._lock:
                     self._live_handles.pop(session_id, None)
@@ -2025,7 +2111,7 @@ class WorkerSessionLifecycleService:
                         )
                         break
                     except Exception as exc:
-                        if getattr(exc, "error_code", None) == "STALE_STATE" and attempt < 2:
+                        if getattr(exc, "error_code", None) in {"STALE_STATE", "STALE_STATE_UPDATE"} and attempt < 2:
                             continue
                         raise
                 assert final_stored is not None

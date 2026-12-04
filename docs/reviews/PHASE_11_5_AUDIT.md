@@ -54,8 +54,8 @@ Quá trình chạy thử tích hợp thật trên SQLite đã phát hiện và k
   - `2` ca benchmark CrewAI tại `tests/benchmarks/p03_02/test_crewai_evaluation_unit.py` và `tests/integration/test_p03_02_crewai_benchmark_live.py` do môi trường Python chính không cài gói `crewai`.
   - `22` ca kiểm thử CLI/Provider live yêu cầu bật biến môi trường `AI_VILLAGE_RUN_LIVE=1`.
   - `1` ca Docker sandbox live tại [test_code_and_mcp_tools.py](../../tests/tools/test_code_and_mcp_tools.py) yêu cầu cả `AI_VILLAGE_RUN_LIVE=1` lẫn Docker Desktop đang chạy.
-- Mức nghiệm thu công bố trung thực cho `PHASE 11.5` là **`OFFLINE_E2E_VERIFIED`**: toàn bộ 15 kịch bản E2E chạy qua Composition Root thật và SQLite WAL trên đĩa cùng `FakeEngineAdapter`, không bịa số liệu usage và không mạo nhận xác minh live CLI/HTTP bên ngoài.
+- Mức nghiệm thu ban đầu tại `612e629` là **`OFFLINE_E2E_VERIFIED`**. Sau đợt kiểm thử nghiệm thu vận hành thực tế trên `agy.exe 1.5.15` (`2026-12-01`) kèm 4 bản vá kiểm soát và 5 bài hồi quy mới tại [test_phase_11_5_runtime_fixes.py](../../tests/runtime/test_phase_11_5_runtime_fixes.py), bộ offline toàn kho đạt **`378 passed, 45 skipped in 230.17s`** và toàn bộ 20 kịch bản nghiệm thu tại [test_phase_11_5_live_runtime_acceptance.py](../../tests/integration/test_phase_11_5_live_runtime_acceptance.py) đều đạt; mức công bố cập nhật là **`LEVEL 3 — LIVE_ANTIGRAVITY_VERIFIED`** (chi tiết tại [PHASE_11_5_LIVE_RUNTIME_ACCEPTANCE_REPORT.md](PHASE_11_5_LIVE_RUNTIME_ACCEPTANCE_REPORT.md)).
 
 ## 6. Kết luận Sẵn sàng Chuyển Phase
 
-`PHASE 11.5` đã đáp ứng đầy đủ tiêu chí thoát trước `PHASE 12`. Hệ thống sẵn sàng mở khóa **CHẶNG H / PHASE 12 — API & Realtime** bắt đầu từ `P12.01`.
+`PHASE 11.5` đã đáp ứng đầy đủ tiêu chí thoát trước `PHASE 12` ở mức `LEVEL 3 — LIVE_ANTIGRAVITY_VERIFIED` (riêng mở rộng đa provider API `Gemini/OpenAI/Ollama` ghi nhận `BLOCKED` do thiếu credential/daemon cục bộ). Hệ thống sẵn sàng mở khóa **CHẶNG H / PHASE 12 — API & Realtime** bắt đầu từ `P12.01`.

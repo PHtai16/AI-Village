@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import inspect
 import logging
+import threading
 from typing import Any, Callable, cast
 
 from pydantic import ValidationError
 
 from engines.antigravity.adapter import AntigravityAdapter
 from engines.antigravity.diagnostics import redact_secrets
+from engines.antigravity.streaming import ProcessHandleController
 from engines.antigravity.models import (
     AntigravityError,
     AntigravityHandshakeRequest,
@@ -298,6 +301,22 @@ class AntigravityEngineAdapter(EngineAdapter):
         on_event: Callable[[EngineEvent], None] | None = None,
     ) -> EngineResult:
         """Execute a request via Antigravity CLI streaming or handshake mode."""
+        return self.execute_cancellable(
+            request,
+            connection=connection,
+            on_event=on_event,
+        )
+
+    def execute_cancellable(
+        self,
+        request: EngineRequest,
+        *,
+        connection: EngineConnectionRef | None = None,
+        on_event: Callable[[EngineEvent], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_cancel_controller: Callable[[Callable[[], bool]], None] | None = None,
+    ) -> EngineResult:
+        """Execute a request via Antigravity CLI with real subprocess cancellation support."""
         connection_id = connection.connection_id if connection else request.connection_id
         if connection is not None and not connection.enabled:
             return self.build_blocked_result(
@@ -348,6 +367,7 @@ class AntigravityEngineAdapter(EngineAdapter):
         required_caps = set(self.required_capabilities_for_request(request))
         use_streaming = (
             on_event is not None
+            or cancel_event is not None
             or "streaming" in required_caps
             or "native_tool_execution" in required_caps
             or "workspace_access" in required_caps
@@ -366,6 +386,8 @@ class AntigravityEngineAdapter(EngineAdapter):
                 connection_id=connection_id,
                 capabilities=capabilities,
                 on_event=on_event,
+                cancel_event=cancel_event,
+                on_cancel_controller=on_cancel_controller,
             )
 
         return self._execute_handshake(
@@ -387,6 +409,8 @@ class AntigravityEngineAdapter(EngineAdapter):
         connection_id: str | None,
         capabilities: EngineCapabilities,
         on_event: Callable[[EngineEvent], None] | None,
+        cancel_event: threading.Event | None = None,
+        on_cancel_controller: Callable[[Callable[[], bool]], None] | None = None,
     ) -> EngineResult:
         """Run ``stream_task`` and translate events and outcome into ``EngineResult``."""
         try:
@@ -425,10 +449,34 @@ class AntigravityEngineAdapter(EngineAdapter):
             if on_event is not None:
                 on_event(self._map_stream_event(ev, connection_id))
 
-        stream_res: AntigravityStreamResult = self._adapter.stream_task(
-            stream_req,
-            on_event=_forward_event if on_event is not None else None,
-        )
+        controller = ProcessHandleController(cancel_event=cancel_event)
+        proc_done = threading.Event()
+        if on_cancel_controller is not None:
+
+            def _cancel_proc() -> bool:
+                controller.signal_cancel()
+                if not proc_done.wait(timeout=1.5):
+                    controller.terminate_owned_process(grace_seconds=1.0)
+                    proc_done.wait(timeout=2.0)
+                return proc_done.is_set()
+
+            on_cancel_controller(_cancel_proc)
+
+        try:
+            stream_params = inspect.signature(self._adapter.stream_task).parameters
+            stream_kwargs: dict[str, Any] = {
+                "on_event": _forward_event if on_event is not None else None,
+            }
+            if "cancel_event" in stream_params:
+                stream_kwargs["cancel_event"] = cancel_event
+            if "controller" in stream_params:
+                stream_kwargs["controller"] = controller
+            stream_res: AntigravityStreamResult = self._adapter.stream_task(
+                stream_req,
+                **stream_kwargs,
+            )
+        finally:
+            proc_done.set()
         mapped_events = [self._map_stream_event(ev, connection_id) for ev in stream_res.events]
         return EngineResult(
             request_id=request.request_id,

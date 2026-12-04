@@ -195,6 +195,8 @@ class EngineRegistry:
         request: EngineRequest,
         *,
         on_event: Callable[[EngineEvent], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_cancel_controller: Callable[[Callable[[], bool]], None] | None = None,
     ) -> EngineResult:
         """Resolve target adapter/connection and execute ``request`` fail-closed."""
         adapter, connection, resolve_error = self.resolve(request)
@@ -240,4 +242,12 @@ class EngineRegistry:
             adapter.adapter_id,
             connection.connection_id if connection else None,
         )
+        if cancel_event is not None or on_cancel_controller is not None:
+            return adapter.execute_cancellable(
+                request,
+                connection=connection,
+                on_event=on_event,
+                cancel_event=cancel_event,
+                on_cancel_controller=on_cancel_controller,
+            )
         return adapter.execute(request, connection=connection, on_event=on_event)

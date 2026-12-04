@@ -1,13 +1,13 @@
 # PHASE 11.5 — APPLICATION INTEGRATION & RUNTIME READINESS
 
-- **Document Status:** `PLANNED`
+- **Document Status:** `IMPLEMENTED & LIVE_ANTIGRAVITY_VERIFIED (LEVEL 3)`
 - **Target Phase ID:** `PHASE 11.5`
 - **Official Name:** `PHASE 11.5 — APPLICATION INTEGRATION & RUNTIME READINESS`
-- **Authoritative Upstream Baseline:** Commit `34cdc11e607baec831c017b57c36bd64615045e5` on `main` (code baseline); specification registered at commit `741f14dfc2dfca670a971d0acd0e5f4cbcfebed1`
+- **Authoritative Upstream Baseline:** Commit `34cdc11e607baec831c017b57c36bd64615045e5` on `main` (code baseline); specification registered at commit `741f14dfc2dfca670a971d0acd0e5f4cbcfebed1`; implementation & live Antigravity runtime acceptance documented in [PHASE_11_5_AUDIT.md](reviews/PHASE_11_5_AUDIT.md) and [PHASE_11_5_LIVE_RUNTIME_ACCEPTANCE_REPORT.md](reviews/PHASE_11_5_LIVE_RUNTIME_ACCEPTANCE_REPORT.md).
 - **Primary Roadmap Reference:** [PROGRESS.md](PROGRESS.md)
 - **Architectural Source of Truth:** [SYSTEM_BLUEPRINT.md](architecture/SYSTEM_BLUEPRINT.md)
 
-> Tài liệu này là đặc tả kỹ thuật chính thức cho **PHASE 11.5**. Mọi hạng mục triển khai trong pha này đang ở trạng thái `PLANNED`; tài liệu không khẳng định lớp tích hợp hay runtime hợp nhất đã được lập trình sẵn.
+> Tài liệu này là đặc tả kỹ thuật chính thức cho **PHASE 11.5**. Toàn bộ hạng mục tích hợp đã được triển khai, kiểm toán và xác minh live trên Antigravity CLI (`agy.exe 1.5.15`) ở mức `LEVEL 3 — LIVE_ANTIGRAVITY_VERIFIED`; riêng kiểm chứng multi-provider API ngoài Antigravity (`Gemini/OpenAI/Ollama`) hiện `BLOCKED` do thiếu credential và dịch vụ cục bộ.
 
 ---
 
