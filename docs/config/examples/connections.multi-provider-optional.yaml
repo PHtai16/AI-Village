@@ -1,0 +1,69 @@
+# Multi-Provider Optional Extension Example (P17.02 / P15.02)
+# Active registered adapters: antigravity_cli (live-verified) & gemini_api (unit/contract-verified).
+# Optional openai_api & ollama_local entries below stay disabled (enabled: false) as extension templates.
+schema_version: "1.0.0"
+connections:
+  - connection_id: "default_antigravity"
+    provider_id: "antigravity"
+    adapter_id: "antigravity_cli"
+    display_name: "Antigravity CLI (Local Default)"
+    account_ref: null
+    project_ref: null
+    credential_ref: null
+    endpoint_url: null
+    default_model_id: null
+    enabled: true
+    priority: 10
+    quota_scope_note: "account_shared"
+
+  - connection_id: "gemini_primary"
+    provider_id: "google_gemini"
+    adapter_id: "gemini_api"
+    display_name: "Google Gemini Primary"
+    account_ref: null
+    project_ref: "gcp-project-alpha"
+    credential_ref: "env:GEMINI_API_KEY_PRIMARY"
+    endpoint_url: null
+    default_model_id: "gemini-2.5-flash"
+    enabled: false
+    priority: 20
+    quota_scope_note: "project_shared"
+
+  - connection_id: "gemini_secondary"
+    provider_id: "google_gemini"
+    adapter_id: "gemini_api"
+    display_name: "Google Gemini Secondary"
+    account_ref: null
+    project_ref: "gcp-project-beta"
+    credential_ref: "env:GEMINI_API_KEY_SECONDARY"
+    endpoint_url: null
+    default_model_id: "gemini-2.5-pro"
+    enabled: false
+    priority: 30
+    quota_scope_note: "connection_scoped"
+
+  - connection_id: "openai_optional"
+    provider_id: "openai"
+    adapter_id: "openai_api"
+    display_name: "OpenAI API (Optional Extension Template)"
+    account_ref: null
+    project_ref: "openai-org-default"
+    credential_ref: "env:OPENAI_API_KEY"
+    endpoint_url: null
+    default_model_id: "gpt-4.1-mini"
+    enabled: false
+    priority: 50
+    quota_scope_note: "unknown"
+
+  - connection_id: "ollama_local"
+    provider_id: "ollama"
+    adapter_id: "ollama_local"
+    display_name: "Ollama Local HTTP (Optional Extension Template)"
+    account_ref: null
+    project_ref: null
+    credential_ref: null
+    endpoint_url: "http://127.0.0.1:11434"
+    default_model_id: "qwen2.5:14b"
+    enabled: false
+    priority: 60
+    quota_scope_note: "connection_scoped"

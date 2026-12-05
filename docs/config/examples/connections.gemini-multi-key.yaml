@@ -1,0 +1,29 @@
+# Dual Google Gemini API Connection Example (Multi-Key / Project Separation)
+# Real API keys stay exclusively in GEMINI_API_KEY_PRIMARY / GEMINI_API_KEY_SECONDARY env vars.
+schema_version: "1.0.0"
+connections:
+  - connection_id: "gemini_primary"
+    provider_id: "google_gemini"
+    adapter_id: "gemini_api"
+    display_name: "Google Gemini Primary (Project Alpha)"
+    account_ref: null
+    project_ref: "gcp-project-alpha"
+    credential_ref: "env:GEMINI_API_KEY_PRIMARY"
+    endpoint_url: null
+    default_model_id: "gemini-2.5-flash"
+    enabled: false
+    priority: 20
+    quota_scope_note: "project_shared"
+
+  - connection_id: "gemini_secondary"
+    provider_id: "google_gemini"
+    adapter_id: "gemini_api"
+    display_name: "Google Gemini Secondary (Project Beta)"
+    account_ref: null
+    project_ref: "gcp-project-beta"
+    credential_ref: "env:GEMINI_API_KEY_SECONDARY"
+    endpoint_url: null
+    default_model_id: "gemini-2.5-pro"
+    enabled: false
+    priority: 30
+    quota_scope_note: "connection_scoped"

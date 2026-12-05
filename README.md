@@ -53,3 +53,42 @@ Dự án tuân thủ nghiêm ngặt lộ trình từng bước được quy đ�
 2. Không viết mã phỏng đoán cho tương lai hoặc cài đặt thư viện khi chưa đến giai đoạn yêu cầu.
 3. Chỉ xác nhận hoàn thành khi có bằng chứng thực thi, kiểm thử tương ứng vượt qua và commit Git được lưu trữ.
 4. Mọi Agent tham gia phát triển phải tuân thủ hướng dẫn tại `AGENTS.md`.
+
+## Khởi động nhanh cục bộ (`P17.01`–`P17.04`)
+
+Sao chép mẫu biến môi trường nếu cần tùy chỉnh cấu hình cục bộ:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Kiểm tra phụ thuộc và sẵn sàng hệ thống trước khi chạy:
+
+```powershell
+python -m api.launcher --check-only
+```
+
+Khởi động Mission Control 2D và Làng 2.5D bằng một lệnh trên `http://127.0.0.1:8000`:
+
+```powershell
+python -m api.launcher
+```
+
+Hoặc dùng script wrapper cho Windows PowerShell:
+
+```powershell
+.\start-ai-village.ps1 --open-browser
+```
+
+Đóng gói bản phát hành kèm kiểm định SHA-256 toàn cây mã nguồn sạch:
+
+```powershell
+python -m api.release --output-dir .runtime/releases --version 0.17.0 --verify-after
+```
+
+## Tài liệu cấu hình và vận hành
+
+- [Hướng dẫn Vận hành Mission Control](docs/operations/MISSION_CONTROL_USER_GUIDE.md)
+- [Ví dụ Cấu hình Provider & Multi-Connection](docs/config/examples/README.md)
+- [Cẩm nang Vận hành Runtime AI Village](docs/operations/RUNTIME_OPERATIONS_RUNBOOK.md)
+- [Ghi chú Sửa lỗi Vận hành & Giao diện](docs/operations/BUGFIX_LESSONS_LEARNED.md)

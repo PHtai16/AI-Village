@@ -28,6 +28,10 @@ stage-e = [
     "markitdown-mcp>=0.0.1a4",
 ]
 
+[project.scripts]
+ai-village = "api.launcher:main"
+ai-village-release = "api.release:main"
+
 [tool.pytest.ini_options]
 markers = [
     "live: marks tests invoking the real Antigravity CLI or configured external API providers (set AI_VILLAGE_RUN_LIVE=1)",

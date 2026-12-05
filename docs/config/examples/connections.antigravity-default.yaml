@@ -1,0 +1,16 @@
+# Default Local Antigravity CLI Engine Connection Example
+# No API key or raw credential is required or stored here.
+schema_version: "1.0.0"
+connections:
+  - connection_id: "default_antigravity"
+    provider_id: "antigravity"
+    adapter_id: "antigravity_cli"
+    display_name: "Antigravity CLI (Local Default)"
+    account_ref: null
+    project_ref: null
+    credential_ref: null
+    endpoint_url: null
+    default_model_id: null
+    enabled: true
+    priority: 10
+    quota_scope_note: "account_shared"
