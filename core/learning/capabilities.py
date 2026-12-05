@@ -48,7 +48,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "vault",
         "level": 1,
         "prerequisites": [],
-        "required_tools": ["tools.files.read_file", "tools.files.write_file"],
+        "required_tools": ["tools.files.read", "tools.files.write"],
     },
     {
         "capability_id": "file_workspace_handling",
@@ -57,7 +57,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "it",
         "level": 1,
         "prerequisites": [],
-        "required_tools": ["tools.files.read_file", "tools.files.write_file"],
+        "required_tools": ["tools.files.read", "tools.files.write"],
     },
     {
         "capability_id": "structured_data_cleaning",
@@ -66,7 +66,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "service",
         "level": 1,
         "prerequisites": [],
-        "required_tools": ["tools.office.xlsx_read", "tools.office.xlsx_write"],
+        "required_tools": ["tools.office.read_excel", "tools.office.write_excel"],
     },
     # Level 2 — Technical Foundation
     {
@@ -76,7 +76,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "it",
         "level": 2,
         "prerequisites": ["file_workspace_handling"],
-        "required_tools": ["tools.files.write_file", "tools.code.sandbox_exec"],
+        "required_tools": ["tools.files.write", "tools.code.run_sandbox"],
     },
     {
         "capability_id": "it_debugging_root_cause",
@@ -85,7 +85,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "it",
         "level": 2,
         "prerequisites": ["it_python_pytest_authoring"],
-        "required_tools": ["tools.files.read_file", "tools.code.sandbox_exec"],
+        "required_tools": ["tools.files.read", "tools.code.run_sandbox"],
     },
     {
         "capability_id": "qa_independent_verification",
@@ -94,7 +94,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "qa",
         "level": 2,
         "prerequisites": ["file_workspace_handling"],
-        "required_tools": ["tools.files.read_file"],
+        "required_tools": ["tools.files.read"],
     },
     {
         "capability_id": "it_sqlite_schema_query",
@@ -103,7 +103,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "it",
         "level": 2,
         "prerequisites": ["structured_data_cleaning"],
-        "required_tools": ["tools.code.sandbox_exec"],
+        "required_tools": ["tools.code.run_sandbox"],
     },
     {
         "capability_id": "it_api_contract_design",
@@ -112,7 +112,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "it",
         "level": 2,
         "prerequisites": ["it_python_pytest_authoring"],
-        "required_tools": ["tools.files.write_file"],
+        "required_tools": ["tools.files.write"],
     },
     # Level 3 — Professional Productivity
     {
@@ -122,7 +122,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "service",
         "level": 3,
         "prerequisites": ["vault_knowledge_structuring"],
-        "required_tools": ["tools.office.docx_write", "tools.office.docx_read"],
+        "required_tools": ["tools.office.write_docx", "tools.office.read_docx"],
     },
     {
         "capability_id": "service_xlsx_spreadsheet_analysis",
@@ -131,7 +131,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "service",
         "level": 3,
         "prerequisites": ["structured_data_cleaning"],
-        "required_tools": ["tools.office.xlsx_write", "tools.office.xlsx_read"],
+        "required_tools": ["tools.office.write_excel", "tools.office.read_excel"],
     },
     {
         "capability_id": "service_pptx_presentation_build",
@@ -140,7 +140,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "service",
         "level": 3,
         "prerequisites": ["service_docx_report_delivery"],
-        "required_tools": ["tools.files.write_file"],
+        "required_tools": ["tools.files.write"],
     },
     {
         "capability_id": "marketing_competitive_analysis",
@@ -149,7 +149,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "marketing",
         "level": 3,
         "prerequisites": ["research_source_synthesis"],
-        "required_tools": ["tools.research.web_search", "tools.office.docx_write"],
+        "required_tools": ["tools.research.web_search", "tools.office.write_docx"],
     },
     {
         "capability_id": "resources_usage_audit",
@@ -158,7 +158,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "resources",
         "level": 3,
         "prerequisites": ["structured_data_cleaning"],
-        "required_tools": ["tools.files.read_file"],
+        "required_tools": ["tools.files.read"],
     },
     # Level 4 — System Engineering
     {
@@ -168,7 +168,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "it",
         "level": 4,
         "prerequisites": ["it_sqlite_schema_query"],
-        "required_tools": ["tools.code.sandbox_exec"],
+        "required_tools": ["tools.code.run_sandbox"],
     },
     {
         "capability_id": "resources_quota_budget_control",
@@ -177,7 +177,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "resources",
         "level": 4,
         "prerequisites": ["resources_usage_audit"],
-        "required_tools": ["tools.files.read_file", "tools.files.write_file"],
+        "required_tools": ["tools.files.read", "tools.files.write"],
     },
     {
         "capability_id": "it_infra_diagnostics",
@@ -186,7 +186,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "it",
         "level": 4,
         "prerequisites": ["it_debugging_root_cause"],
-        "required_tools": ["tools.code.sandbox_exec"],
+        "required_tools": ["tools.code.run_sandbox"],
     },
     {
         "capability_id": "it_network_config_review",
@@ -195,7 +195,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "qa",
         "level": 4,
         "prerequisites": ["qa_independent_verification"],
-        "required_tools": ["tools.files.read_file"],
+        "required_tools": ["tools.files.read"],
     },
     # Level 5 — AI & Agent Engineering
     {
@@ -205,7 +205,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "process",
         "level": 5,
         "prerequisites": ["qa_independent_verification"],
-        "required_tools": ["tools.files.read_file"],
+        "required_tools": ["tools.files.read"],
     },
     {
         "capability_id": "process_skill_authoring",
@@ -214,7 +214,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "process",
         "level": 5,
         "prerequisites": ["process_workflow_retrospective"],
-        "required_tools": ["tools.files.write_file"],
+        "required_tools": ["tools.files.write"],
     },
     {
         "capability_id": "hr_capability_gap_analysis",
@@ -223,7 +223,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "hr",
         "level": 5,
         "prerequisites": ["reception_brief_triage"],
-        "required_tools": ["tools.files.read_file"],
+        "required_tools": ["tools.files.read"],
     },
     {
         "capability_id": "qa_skill_ab_benchmarking",
@@ -232,7 +232,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "qa",
         "level": 5,
         "prerequisites": ["qa_independent_verification", "process_skill_authoring"],
-        "required_tools": ["tools.code.sandbox_exec"],
+        "required_tools": ["tools.code.run_sandbox"],
     },
     # Level 6 — Advanced Capabilities
     {
@@ -242,7 +242,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "service",
         "level": 6,
         "prerequisites": ["service_docx_report_delivery", "qa_independent_verification"],
-        "required_tools": ["tools.office.docx_write", "tools.office.xlsx_write"],
+        "required_tools": ["tools.office.write_docx", "tools.office.write_excel"],
     },
     {
         "capability_id": "complex_conflict_resolution",
@@ -251,7 +251,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "qa",
         "level": 6,
         "prerequisites": ["qa_independent_verification", "marketing_competitive_analysis"],
-        "required_tools": ["tools.files.read_file"],
+        "required_tools": ["tools.files.read"],
     },
     {
         "capability_id": "multi_domain_research_report",
@@ -260,7 +260,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "marketing",
         "level": 6,
         "prerequisites": ["marketing_competitive_analysis", "service_docx_report_delivery"],
-        "required_tools": ["tools.research.web_search", "tools.office.docx_write"],
+        "required_tools": ["tools.research.web_search", "tools.office.write_docx"],
     },
     # Level 7 — Self-Improvement
     {
@@ -270,7 +270,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "process",
         "level": 7,
         "prerequisites": ["process_workflow_retrospective", "process_skill_authoring"],
-        "required_tools": ["tools.files.read_file"],
+        "required_tools": ["tools.files.read"],
     },
     {
         "capability_id": "skill_transfer_evaluation",
@@ -279,7 +279,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "qa",
         "level": 7,
         "prerequisites": ["qa_skill_ab_benchmarking"],
-        "required_tools": ["tools.files.read_file"],
+        "required_tools": ["tools.files.read"],
     },
     {
         "capability_id": "learning_campaign_optimization",
@@ -288,7 +288,7 @@ DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
         "department": "resources",
         "level": 7,
         "prerequisites": ["resources_quota_budget_control", "hr_capability_gap_analysis"],
-        "required_tools": ["tools.files.read_file"],
+        "required_tools": ["tools.files.read"],
     },
 )
 

@@ -18,8 +18,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from api.auth import LocalPolicyAuthResolver
-from api.bootstrap import ApplicationContainer, build_application_container, shutdown_application
+from api.bootstrap import ApplicationContainer, ApplicationOverrides, build_application_container, shutdown_application
 from api.realtime import create_realtime_router
+from api.routes_learning import create_learning_router
 from api.routes_mission import create_mission_router
 from api.routes_resources import create_resources_vault_router
 from core.runtime.container_contracts import ApplicationConfig, default_workspace_root
@@ -56,6 +57,7 @@ def create_api_app(
     container: ApplicationContainer | None = None,
     *,
     config: ApplicationConfig | None = None,
+    overrides: ApplicationOverrides | None = None,
     auth_resolver: Callable[[Request], Any] | None = None,
     static_ui_dir: Path | None = None,
     owns_container: bool | None = None,
@@ -70,15 +72,50 @@ def create_api_app(
     def _get_container() -> ApplicationContainer:
         if state_holder["container"] is None:
             cfg = config or _default_config_from_env()
-            state_holder["container"] = build_application_container(cfg)
+            state_holder["container"] = build_application_container(cfg, overrides=overrides)
         return state_holder["container"]
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        import threading
+        from datetime import datetime, timezone
+
         _get_container()
+        stop_tick = threading.Event()
+        tick_thread: threading.Thread | None = None
+        if os.getenv("AI_VILLAGE_ENABLE_SCHEDULE_TICK") == "1":
+
+            def _scheduler_tick_loop() -> None:
+                while not stop_tick.wait(timeout=30.0):
+                    cont = state_holder.get("container")
+                    if cont is None:
+                        continue
+                    try:
+                        from core.governance.models import TrustedAuthContext
+
+                        tick_auth = TrustedAuthContext(
+                            actor_id="core.master",
+                            actor_kind="master_agent",
+                            auth_source="application_boundary",
+                            authenticated=True,
+                            allowed_actions=["*"],
+                            allowed_tools=[],
+                        )
+                        cont.scheduler_service.evaluate_due_schedules(
+                            now=datetime.now(timezone.utc),
+                            auth_context=tick_auth,
+                        )
+                    except Exception as exc:
+                        logger.warning("Opt-in scheduler tick error: %s", exc)
+
+            tick_thread = threading.Thread(target=_scheduler_tick_loop, name="aiv-sched-tick", daemon=True)
+            tick_thread.start()
         try:
             yield
         finally:
+            stop_tick.set()
+            if tick_thread is not None:
+                tick_thread.join(timeout=2.0)
             bg_executor.shutdown(wait=True)
             if resolved_owns and state_holder["container"] is not None:
                 shutdown_application(state_holder["container"])
@@ -100,6 +137,13 @@ def create_api_app(
         )
     )
     app.include_router(create_resources_vault_router(_get_container, auth_resolver=resolved_auth))
+    app.include_router(
+        create_learning_router(
+            _get_container,
+            auth_resolver=resolved_auth,
+            background_submitter=bg_executor.submit,
+        )
+    )
     app.include_router(create_realtime_router(_get_container, auth_resolver=resolved_auth))
 
     ui_dist = static_ui_dir if static_ui_dir is not None else (REPO_ROOT / "ui" / "dist")
@@ -143,4 +187,4 @@ def _default_config_from_env() -> ApplicationConfig:
 
 def create_default_app() -> FastAPI:
     """ASGI entrypoint factory for ``uvicorn api.app:create_default_app --factory``."""
-    return create_api_app()
+    return create_api_app(overrides=ApplicationOverrides(run_process_reconciler_on_startup=True))

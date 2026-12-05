@@ -6,11 +6,13 @@ import { SkillLibraryView } from '../dashboard/SkillLibraryView.jsx';
 import { TaskDashboardView } from '../dashboard/TaskDashboardView.jsx';
 import { apiClient } from '../lib/apiClient.js';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
+import { LearningHubView } from './LearningHubView.jsx';
 import { MeetingRoomView } from '../meetings/MeetingRoomView.jsx';
 import { VaultView } from '../vault/VaultView.jsx';
 
 const SUBTABS = [
   { id: 'workforce', label: 'Đội ngũ & Kỹ năng' },
+  { id: 'learning', label: 'Học tập & Năng lực' },
   { id: 'brain', label: 'Bộ nhớ dự án (Brain)' },
   { id: 'approvals', label: 'Duyệt & Hộp thư' },
   { id: 'vault', label: 'Kho Vault & QA' },
@@ -250,6 +252,7 @@ export function SystemHubView({ routeParams }) {
         </section>
       )}
 
+      {tab === 'learning' && <LearningHubView onOpenSubtab={setTab} />}
       {tab === 'approvals' && <ApprovalCenterView routeParams={routeParams} />}
       {tab === 'vault' && <VaultView routeParams={routeParams} />}
       {tab === 'meetings' && <MeetingRoomView routeParams={routeParams} />}

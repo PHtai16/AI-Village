@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 import requests
 
@@ -44,6 +44,30 @@ def _scrub_secret(text: str | None, secret: str | None) -> str:
     return redact_secrets(cleaned)
 
 
+def build_skill_context_block(
+    skill_markdowns: Sequence[tuple[str, str]],
+    *,
+    max_chars: int = 8000,
+) -> str:
+    """Format verified read-only SKILL.md procedures cleanly into an engine-neutral context block."""
+    sections: list[str] = []
+    remaining = max(500, int(max_chars))
+    for skill_id, raw_md in skill_markdowns:
+        cleaned = redact_secrets(raw_md or "").strip()
+        if not cleaned:
+            continue
+        header = f"## Verified Skill: {skill_id}\n"
+        budget = remaining - len(header)
+        if budget <= 100:
+            break
+        snippet = cleaned[:budget]
+        sections.append(f"{header}{snippet}")
+        remaining -= len(header) + len(snippet) + 2
+    if not sections:
+        return ""
+    return "# Verified AI-Village Skills (Procedure Reference Only)\n\n" + "\n\n".join(sections)
+
+
 class GoogleGeminiAdapter(EngineAdapter):
     """REST Model API adapter for Google Gemini supporting text, JSON, and tool proposals."""
 
@@ -57,6 +81,7 @@ class GoogleGeminiAdapter(EngineAdapter):
         default_base_url: str = DEFAULT_BASE_URL,
         default_model_id: str | None = None,
         default_credential_ref: str | None = None,
+        skill_markdown_resolver: Callable[[str], str | None] | None = None,
     ) -> None:
         """Initialize the Google Gemini REST adapter with explicit dependency injection.
 
@@ -75,6 +100,7 @@ class GoogleGeminiAdapter(EngineAdapter):
         self._default_base_url = default_base_url.rstrip("/")
         self._default_model_id = default_model_id
         self._default_credential_ref = default_credential_ref
+        self._skill_markdown_resolver = skill_markdown_resolver
 
     @property
     def provider_id(self) -> str:
@@ -130,7 +156,11 @@ class GoogleGeminiAdapter(EngineAdapter):
         return cleaned
 
     @staticmethod
-    def _build_request_body(request: EngineRequest) -> dict[str, Any]:
+    def _build_request_body(
+        request: EngineRequest,
+        *,
+        extra_skill_context: str = "",
+    ) -> dict[str, Any]:
         """Serialize a provider-neutral ``EngineRequest`` to Gemini ``generateContent`` JSON."""
         body: dict[str, Any] = {
             "contents": [
@@ -140,8 +170,9 @@ class GoogleGeminiAdapter(EngineAdapter):
                 }
             ]
         }
-        if request.context and request.context.strip():
-            body["systemInstruction"] = {"parts": [{"text": request.context.strip()}]}
+        sys_parts = [p for p in ((request.context or "").strip(), extra_skill_context.strip()) if p]
+        if sys_parts:
+            body["systemInstruction"] = {"parts": [{"text": "\n\n".join(sys_parts)}]}
 
         if request.execution_mode == "structured" or request.response_schema is not None:
             gen_config: dict[str, Any] = {"responseMimeType": "application/json"}
@@ -464,7 +495,27 @@ class GoogleGeminiAdapter(EngineAdapter):
             else self._default_base_url
         )
         endpoint = f"{base_url}/v1beta/models/{model_id}:generateContent"
-        body = self._build_request_body(request)
+        injected_skills: list[str] = []
+        extra_skill_context = ""
+        if self._skill_markdown_resolver is not None and isinstance(request.metadata, dict):
+            raw_sk = request.metadata.get("requested_skills")
+            sk_names = (
+                [s.strip() for s in raw_sk.split(",") if s.strip()]
+                if isinstance(raw_sk, str)
+                else [str(s).strip() for s in (raw_sk or ()) if str(s).strip()]
+            )
+            pairs: list[tuple[str, str]] = []
+            for sname in sk_names:
+                try:
+                    md = self._skill_markdown_resolver(sname)
+                except Exception:
+                    md = None
+                if md:
+                    pairs.append((sname, md))
+                    injected_skills.append(sname)
+            extra_skill_context = build_skill_context_block(pairs)
+
+        body = self._build_request_body(request, extra_skill_context=extra_skill_context)
         headers = {
             "Content-Type": "application/json",
             "x-goog-api-key": secret,
@@ -888,4 +939,5 @@ class GoogleGeminiAdapter(EngineAdapter):
             events=events,
             error=None,
             capability_evidence=capabilities.to_evidence_map(),
+            metadata={"injected_skills": injected_skills} if injected_skills else {},
         )

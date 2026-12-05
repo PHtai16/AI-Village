@@ -181,6 +181,7 @@ class ApplicationCoordinator:
         meeting_coordinator: Any = None,
         deliverable_renderer: Callable[..., Any] | None = None,
         experience_capture_hook: Callable[..., Any] | None = None,
+        skill_discovery_fn: Callable[..., list[str]] | None = None,
         runtime_id: str = "ai_village.unified_v1",
     ) -> None:
         """Bind Coordinator exclusively through injected ports and domain services."""
@@ -214,6 +215,7 @@ class ApplicationCoordinator:
         self._meeting_coordinator = meeting_coordinator
         self._deliverable_renderer = deliverable_renderer
         self._experience_capture_hook = experience_capture_hook
+        self._skill_discovery_fn = skill_discovery_fn
         self._runtime_id = runtime_id
 
         self._handle_lock = threading.Lock()
@@ -631,12 +633,12 @@ class ApplicationCoordinator:
                     step_id=s.step_id,
                     order=idx,
                     title=s.title,
-                    description=s.description,
+                    description=s.description.replace("{task_id}", task.task_id),
                     depends_on=s.depends_on,
                     required_capabilities=s.required_capabilities,
-                    expected_outputs=s.expected_outputs,
-                    allowed_read_paths=s.allowed_read_paths,
-                    allowed_write_paths=s.allowed_write_paths,
+                    expected_outputs=[item.replace("{task_id}", task.task_id) for item in s.expected_outputs],
+                    allowed_read_paths=[item.replace("{task_id}", task.task_id) for item in s.allowed_read_paths],
+                    allowed_write_paths=[item.replace("{task_id}", task.task_id) for item in s.allowed_write_paths],
                     required_tools=s.required_tools,
                     acceptance_criteria=s.acceptance_criteria,
                     proposed_agent_ids=s.proposed_agent_ids,
@@ -1495,6 +1497,7 @@ class ApplicationCoordinator:
         auth_context: TrustedAuthContext,
         request: PipelineExecutionRequest,
         corr_id: str,
+        skills_invoked: Sequence[str] = (),
         timestamp: datetime,
     ) -> tuple[TaskStatus, str | None, str | None, str | None, str | None, str | None, str | None]:
         """Execute Steps 18-20 atomically: terminalize BEFORE cleanup, release lease, cleanup, reconcile."""
@@ -1705,6 +1708,22 @@ class ApplicationCoordinator:
                     model_id=request.model_id,
                     qa_status=qa_evidence.verification_status if qa_evidence is not None else "UNKNOWN",
                     retrospective_id=retro_id,
+                    capability_tags=(
+                        [str(request.metadata["capability_id"])]
+                        if isinstance(request.metadata, dict) and request.metadata.get("capability_id")
+                        else ()
+                    ),
+                    skills_invoked=list(skills_invoked),
+                    campaign_id=(
+                        str(request.metadata["campaign_id"])
+                        if isinstance(request.metadata, dict) and request.metadata.get("campaign_id")
+                        else None
+                    ),
+                    campaign_task_id=(
+                        str(request.metadata["campaign_task_id"])
+                        if isinstance(request.metadata, dict) and request.metadata.get("campaign_task_id")
+                        else None
+                    ),
                     error_code=error_code,
                     error_message=error_message,
                     auth_context=auth_context,
@@ -2054,6 +2073,7 @@ class ApplicationCoordinator:
         last_ledger_id: str | None = None
         last_response_text: str | None = None
         produced_artifacts: list[tuple[str, str]] = []
+        observed_task_skills: list[str] = []
         run_started = resuming_run
         if resuming_run:
             existing_sessions = self._worker_sessions._worker_sessions.list_stored_sessions(
@@ -2211,6 +2231,26 @@ class ApplicationCoordinator:
                             step_brief_parts.append(retry_note)
                         combined_step_context = "\n\n".join(part for part in step_brief_parts if part).strip()[:8000] or None
 
+                        req_skills: list[str] = []
+                        raw_meta_skills = request.metadata.get("requested_skills") if isinstance(request.metadata, dict) else None
+                        if isinstance(raw_meta_skills, (list, tuple, set)):
+                            for sk in raw_meta_skills:
+                                clean_sk = str(sk).strip()
+                                if clean_sk and clean_sk not in req_skills:
+                                    req_skills.append(clean_sk)
+                        if self._skill_discovery_fn is not None:
+                            try:
+                                auto_skills = self._skill_discovery_fn(
+                                    prompt=f"{task.title or ''} {request.prompt} {plan_step.title}",
+                                    agent_id=agent_id,
+                                )
+                                for sk in auto_skills or ():
+                                    clean_sk = str(sk).strip()
+                                    if clean_sk and clean_sk not in req_skills:
+                                        req_skills.append(clean_sk)
+                            except Exception as exc:
+                                logger.debug("Skill discovery skipped for step '%s': %s", step_id, exc)
+
                         worker_req = WorkerExecutionRequest(
                             task_id=task.task_id,
                             plan_id=applied_plan.plan_id,
@@ -2234,6 +2274,7 @@ class ApplicationCoordinator:
                             handoff_ids=acked_handoff_ids,
                             require_acknowledged_handoffs=bool(acked_handoff_ids),
                             expected_artifacts=list(plan_step.expected_outputs),
+                            requested_skills=req_skills,
                             additional_context=combined_step_context,
                             lease_id=lease.lease_id,
                             lease_owner_token=lease.owner_token,
@@ -2446,6 +2487,49 @@ class ApplicationCoordinator:
                             )
                             if ledger_id is not None:
                                 last_ledger_id = ledger_id
+
+                            step_skills: list[str] = list(_att_req.requested_skills or [])
+                            eng_meta = (
+                                outcome.engine_result.metadata
+                                if outcome.engine_result is not None and isinstance(outcome.engine_result.metadata, dict)
+                                else {}
+                            )
+                            for extra_k in ("projected_skills", "injected_skills"):
+                                extra_vals = eng_meta.get(extra_k) or ()
+                                if isinstance(extra_vals, (list, tuple, set)):
+                                    for sk in extra_vals:
+                                        clean_sk = str(sk).strip()
+                                        if clean_sk and clean_sk not in step_skills:
+                                            step_skills.append(clean_sk)
+                            if step_skills:
+                                step_skill_outcome = (
+                                    "SUCCEEDED"
+                                    if (
+                                        outcome.status == "CLOSED"
+                                        and outcome.engine_result is not None
+                                        and outcome.engine_result.status == "SUCCEEDED"
+                                    )
+                                    else ("FAILED" if outcome.status in {"FAILED", "TERMINATED"} else "UNVERIFIED")
+                                )
+                                for sid in step_skills:
+                                    if sid not in observed_task_skills:
+                                        observed_task_skills.append(sid)
+                                    self._emit_runtime_event(
+                                        event_type="skill.usage_observed",
+                                        timestamp=self._next_ts(floor=usage_ts),
+                                        task_id=task.task_id,
+                                        run_id=pending_run.run_id,
+                                        actor_id=agent_id,
+                                        correlation_id=corr_id,
+                                        payload={
+                                            "skill_id": sid,
+                                            "agent_id": agent_id,
+                                            "step_id": step_id,
+                                            "outcome": step_skill_outcome,
+                                            "participated": True,
+                                            "notes": f"Skill '{sid}' projected/used during step '{step_id}'.",
+                                        },
+                                    )
 
                             still_valid, post_code = self._scheduler.validate_lease_fencing(
                                 lease_id=lease.lease_id,
@@ -2774,6 +2858,7 @@ class ApplicationCoordinator:
                 auth_context=request.auth_context,
                 request=request,
                 corr_id=corr_id,
+                skills_invoked=observed_task_skills,
                 timestamp=self._next_ts(),
             )
         )

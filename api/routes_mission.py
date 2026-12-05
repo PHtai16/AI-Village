@@ -738,7 +738,8 @@ def create_mission_router(
                     "description": desc,
                     "source": "library",
                 }
-            for host_sk in AntigravitySkillBridge().list_available_skills(q or ""):
+            bridge = getattr(c, "skill_bridge", None) or AntigravitySkillBridge()
+            for host_sk in bridge.list_available_skills(q or ""):
                 sid = host_sk["id"]
                 if sid not in merged:
                     merged[sid] = host_sk

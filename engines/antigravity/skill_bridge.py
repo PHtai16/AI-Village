@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 import re
 import shutil
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -156,6 +156,8 @@ class AntigravitySkillBridge:
         *,
         host_skill_roots: Sequence[Path] | None = None,
         profiles: dict[str, Any] | None = None,
+        approved_skill_lister: Callable[[], list[dict[str, str]]] | None = None,
+        approved_skill_locator: Callable[[str], Path | None] | None = None,
     ) -> None:
         if host_skill_roots is not None:
             raw_roots = [Path(r) for r in host_skill_roots]
@@ -170,11 +172,26 @@ class AntigravitySkillBridge:
                 deduped.append(resolved)
         self._skill_roots = deduped
         self._profiles = profiles if profiles is not None else _load_profiles()
+        self._approved_skill_lister = approved_skill_lister
+        self._approved_skill_locator = approved_skill_locator
 
     def list_available_skills(self, query: str = "", *, limit: int = 120) -> list[dict[str, str]]:
-        """Discover installed skills across workspace/host roots sorted deterministically by ``id``."""
+        """Discover approved AI-Village skills first, then workspace/host skills sorted by ``id``."""
         repo_skills_root = (_PACKAGE_DIR.parents[1] / ".agents" / "skills").resolve()
         catalog: dict[str, dict[str, str]] = {}
+        if self._approved_skill_lister is not None:
+            try:
+                for entry in self._approved_skill_lister():
+                    sid = str(entry.get("id") or "").strip()
+                    if sid and _SAFE_SKILL_NAME_RE.fullmatch(sid) and sid not in catalog:
+                        catalog[sid] = {
+                            "id": sid,
+                            "name": str(entry.get("name") or sid),
+                            "description": str(entry.get("description") or ""),
+                            "source": "village_approved",
+                        }
+            except Exception:
+                pass
         for root in self._skill_roots:
             if not root.is_dir():
                 continue
@@ -211,6 +228,13 @@ class AntigravitySkillBridge:
         return items[: max(1, limit)]
 
     def _find_skill_dir(self, skill_name: str) -> Path | None:
+        if self._approved_skill_locator is not None:
+            try:
+                approved_dir = self._approved_skill_locator(skill_name)
+                if approved_dir is not None and approved_dir.is_dir() and (approved_dir / "SKILL.md").is_file():
+                    return approved_dir
+            except Exception:
+                pass
         for root in self._skill_roots:
             candidate = root / skill_name
             if candidate.is_dir() and (candidate / "SKILL.md").is_file():

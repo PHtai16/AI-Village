@@ -85,7 +85,7 @@ class ExperienceCaptureService:
         retro_summary: Any = None
         if retrospective_id and self._retro_repo is not None:
             try:
-                stored_retro = self._retro_repo.get_retrospective_by_id(retrospective_id)
+                stored_retro = self._retro_repo.get_by_retrospective_id(retrospective_id)
                 if stored_retro is not None:
                     retro_summary = stored_retro.summary
             except Exception as exc:

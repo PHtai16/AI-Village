@@ -218,4 +218,98 @@ export const apiClient = {
       method: 'PUT',
       body: JSON.stringify({ markdown }),
     }),
+  getLearningOverview: () => requestJson('/api/v1/learning/overview'),
+  listLearningExperiences: (filters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') params.set(k, String(v));
+    });
+    const qs = params.toString();
+    return requestJson(`/api/v1/learning/experiences${qs ? `?${qs}` : ''}`);
+  },
+  listLearningCapabilities: (filters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') params.set(k, String(v));
+    });
+    const qs = params.toString();
+    return requestJson(`/api/v1/learning/capabilities${qs ? `?${qs}` : ''}`);
+  },
+  runCapabilityAssessment: (scope = 'full_village') =>
+    requestJson('/api/v1/learning/assessments', {
+      method: 'POST',
+      body: JSON.stringify({ scope }),
+    }),
+  listLearningCampaigns: (status = '') =>
+    requestJson(`/api/v1/learning/campaigns${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  getLearningCampaignDetail: (campaignId) =>
+    requestJson(`/api/v1/learning/campaigns/${encodeURIComponent(campaignId)}`),
+  createLearningCampaign: (payload) =>
+    requestJson('/api/v1/learning/campaigns', { method: 'POST', body: JSON.stringify(payload) }),
+  generateCampaignWave: (campaignId, payload = {}) =>
+    requestJson(`/api/v1/learning/campaigns/${encodeURIComponent(campaignId)}/generate-wave`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  startLearningCampaign: (campaignId, payload = {}) =>
+    requestJson(`/api/v1/learning/campaigns/${encodeURIComponent(campaignId)}/start`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  pauseLearningCampaign: (campaignId, reason = 'Tạm dừng từ giao diện.') =>
+    requestJson(`/api/v1/learning/campaigns/${encodeURIComponent(campaignId)}/pause`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  resumeLearningCampaign: (campaignId, executeMode = 'background') =>
+    requestJson(`/api/v1/learning/campaigns/${encodeURIComponent(campaignId)}/resume`, {
+      method: 'POST',
+      body: JSON.stringify({ execute_mode: executeMode }),
+    }),
+  cancelLearningCampaign: (campaignId, reason = 'Hủy từ giao diện.') =>
+    requestJson(`/api/v1/learning/campaigns/${encodeURIComponent(campaignId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  analyzeLearningPatterns: (minOccurrences = 2) =>
+    requestJson('/api/v1/learning/patterns/analyze', {
+      method: 'POST',
+      body: JSON.stringify({ min_occurrences: minOccurrences }),
+    }),
+  extractLearningSkills: (minOccurrences = 2, department = null) =>
+    requestJson('/api/v1/learning/skills/extract', {
+      method: 'POST',
+      body: JSON.stringify({ min_occurrences: minOccurrences, department }),
+    }),
+  listLearningKnowledge: (q = '', department = '') => {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (department) params.set('department', department);
+    const qs = params.toString();
+    return requestJson(`/api/v1/learning/knowledge${qs ? `?${qs}` : ''}`);
+  },
+  listSkillCompatibility: (skillId = '') =>
+    requestJson(`/api/v1/learning/compatibility${skillId ? `?skill_id=${encodeURIComponent(skillId)}` : ''}`),
+  reviewAndBenchmarkSkill: (skillId, version, payload = {}) =>
+    requestJson(`/api/v1/skills/${encodeURIComponent(skillId)}/${encodeURIComponent(version)}/review-and-benchmark`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  activateSkillVersion: (skillId, version, payload) =>
+    requestJson(`/api/v1/skills/${encodeURIComponent(skillId)}/${encodeURIComponent(version)}/activate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  rollbackSkillVersion: (skillId, payload = {}) =>
+    requestJson(`/api/v1/skills/${encodeURIComponent(skillId)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  disableSkillVersion: (skillId, payload) =>
+    requestJson(`/api/v1/skills/${encodeURIComponent(skillId)}/disable`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getSkillHealth: (skillId) =>
+    requestJson(`/api/v1/skills/${encodeURIComponent(skillId)}/health`),
 };

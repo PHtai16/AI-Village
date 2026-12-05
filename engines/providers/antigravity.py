@@ -386,6 +386,7 @@ class AntigravityEngineAdapter(EngineAdapter):
         )
 
         extra_deny_rules: list[str] = []
+        prepared_slot = None
         agent_id_meta = request.metadata.get("agent_id") if isinstance(request.metadata, dict) else None
         ws_dir = Path(workspace_path)
         if isinstance(agent_id_meta, str) and agent_id_meta.strip() and ws_dir.is_dir():
@@ -394,7 +395,12 @@ class AntigravityEngineAdapter(EngineAdapter):
             approved_mcps = [str(item) for item in approved_raw if item] if isinstance(approved_raw, (list, tuple, set)) else []
             meta_skills_raw = request.metadata.get("requested_skills") or ()
             extra_skills: list[str] = []
-            if isinstance(meta_skills_raw, (list, tuple, set)):
+            if isinstance(meta_skills_raw, str):
+                for item in meta_skills_raw.split(","):
+                    sk = item.strip()
+                    if sk and sk not in extra_skills:
+                        extra_skills.append(sk)
+            elif isinstance(meta_skills_raw, (list, tuple, set)):
                 for item in meta_skills_raw:
                     sk = str(item).strip()
                     if sk and sk not in extra_skills:
@@ -432,7 +438,7 @@ class AntigravityEngineAdapter(EngineAdapter):
 
         try:
             if use_streaming:
-                return self._execute_streaming(
+                eng_out = self._execute_streaming(
                     request=request,
                     prompt=combined_prompt,
                     workspace_path=workspace_path,
@@ -444,15 +450,25 @@ class AntigravityEngineAdapter(EngineAdapter):
                     on_cancel_controller=on_cancel_controller,
                     extra_deny_rules=extra_deny_rules,
                 )
-
-            return self._execute_handshake(
-                request=request,
-                prompt=combined_prompt,
-                workspace_path=workspace_path,
-                model_id=model_id,
-                connection_id=connection_id,
-                capabilities=capabilities,
-            )
+            else:
+                eng_out = self._execute_handshake(
+                    request=request,
+                    prompt=combined_prompt,
+                    workspace_path=workspace_path,
+                    model_id=model_id,
+                    connection_id=connection_id,
+                    capabilities=capabilities,
+                )
+            if prepared_slot is not None and getattr(prepared_slot, "projected_skills", None):
+                eng_out = eng_out.model_copy(
+                    update={
+                        "metadata": {
+                            **dict(eng_out.metadata or {}),
+                            "projected_skills": list(prepared_slot.projected_skills),
+                        }
+                    }
+                )
+            return eng_out
         finally:
             self._semaphore.release()
 

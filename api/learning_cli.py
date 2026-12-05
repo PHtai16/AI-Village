@@ -1,0 +1,318 @@
+"""CLI runner for Continuous Learning assessments, bounded training waves, and resume."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sys
+from typing import Any, Sequence
+
+import httpx
+
+from api.bootstrap import ApplicationOverrides, build_application_container, shutdown_application
+from api.routes_learning import execute_campaign_task_via_coordinator
+from core.governance.models import TrustedAuthContext
+from core.learning.models import CampaignLimits
+from core.runtime.container_contracts import ApplicationConfig, default_workspace_root
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _default_cli_auth() -> TrustedAuthContext:
+    return TrustedAuthContext(
+        actor_id="operator.cli",
+        actor_kind="human_operator",
+        auth_source="operator_session",
+        authenticated=True,
+        allowed_actions=["*"],
+        allowed_tools=["*"],
+    )
+
+
+def _default_cli_config() -> ApplicationConfig:
+    runtime_dir = Path(os.getenv("AI_VILLAGE_RUNTIME_DIR", str(REPO_ROOT / ".runtime")))
+    db_path = Path(os.getenv("AI_VILLAGE_DB_PATH", str(runtime_dir / "ai_village.db")))
+    return ApplicationConfig(
+        db_path=db_path,
+        workspace_root=default_workspace_root(),
+        output_root=Path(os.getenv("AI_VILLAGE_OUTPUT_ROOT", str(REPO_ROOT / "output"))),
+        managed_temp_root=runtime_dir / "tmp",
+        runtime_dir=runtime_dir,
+        agents_dir=REPO_ROOT / "agents",
+        default_provider_id=os.getenv("AI_VILLAGE_DEFAULT_ENGINE", "antigravity"),
+        default_connection_id=os.getenv("AI_VILLAGE_DEFAULT_CONNECTION", "default_antigravity"),
+        auto_migrate=True,
+        enable_startup_recovery=True,
+    )
+
+
+def _api_request(
+    *,
+    api_url: str,
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    timeout: float = 180.0,
+) -> dict[str, Any] | list[Any]:
+    url = f"{api_url.rstrip('/')}{path}"
+    with httpx.Client(timeout=timeout) as client:
+        resp = client.request(method, url, json=payload)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"HTTP {resp.status_code} on {method} {path}: {resp.text[:500]}")
+        return resp.json()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Construct the CLI parser for AI-Village Continuous Learning."""
+    parser = argparse.ArgumentParser(
+        prog="python -m api.learning_cli",
+        description="Run Continuous Learning capability assessments, training campaigns, and skill extraction.",
+    )
+    parser.add_argument(
+        "--api-url",
+        default=os.getenv("AI_VILLAGE_API_URL", "http://127.0.0.1:8000"),
+        help="Running Mission Control API URL (default: http://127.0.0.1:8000).",
+    )
+    parser.add_argument(
+        "--direct",
+        action="store_true",
+        help="Operate directly on SQLite container instead of HTTP API.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("assess", help="Run full capability assessment across departments, tools, and skills.")
+
+    p_plan = sub.add_parser("plan", help="Create a bounded campaign and generate a training wave without executing.")
+    p_plan.add_argument("--title", default="AI-Village Training Wave", help="Campaign title.")
+    p_plan.add_argument("--goal", default="Practice priority non-mastered capabilities across departments.", help="Campaign goal.")
+    p_plan.add_argument("--departments", default="", help="Comma-separated department IDs.")
+    p_plan.add_argument("--max-tasks", type=int, default=6, help="Max tasks per wave.")
+    p_plan.add_argument("--timeout", type=float, default=120.0, help="Per-step timeout seconds.")
+
+    p_train = sub.add_parser("train", help="Create (or run existing) bounded learning campaign synchronously.")
+    p_train.add_argument("--campaign-id", default="", help="Optional existing campaign ID to execute.")
+    p_train.add_argument("--title", default="Initial Village Training Wave", help="Campaign title.")
+    p_train.add_argument("--goal", default="Train core departments on real tasks and capture reusable skills.", help="Goal.")
+    p_train.add_argument("--departments", default="reception,marketing,service,it,qa,process", help="Comma-separated departments.")
+    p_train.add_argument("--max-tasks", type=int, default=6, help="Max tasks per wave (default: 6).")
+    p_train.add_argument("--max-retries", type=int, default=1, help="Max retries per task.")
+    p_train.add_argument("--max-failures", type=int, default=2, help="Auto-pause consecutive failures limit.")
+    p_train.add_argument("--timeout", type=float, default=120.0, help="Per-step timeout seconds (max 120 for R1 roles).")
+    p_train.add_argument("--max-tokens", type=int, default=None, help="Optional token budget ceiling per wave.")
+
+    p_stat = sub.add_parser("status", help="Inspect current learning memory overview or one campaign.")
+    p_stat.add_argument("--campaign-id", default="", help="Optional campaign ID for task-level breakdown.")
+
+    p_res = sub.add_parser("resume", help="Resume a PAUSED or WAITING_FOR_RESOURCES campaign from checkpoint.")
+    p_res.add_argument("campaign_id", help="Target campaign ID.")
+
+    p_ext = sub.add_parser("extract-skills", help="Analyze accumulated patterns and extract Skill Candidates.")
+    p_ext.add_argument("--min-occurrences", type=int, default=2, help="Minimum pattern recurrence.")
+    p_ext.add_argument("--departments", default="", help="Optional single department filter.")
+
+    return parser
+
+
+def _parse_csv(raw: str) -> list[str]:
+    return [part.strip() for part in (raw or "").split(",") if part.strip()]
+
+
+def run_cli(argv: Sequence[str] | None = None) -> int:
+    """Execute one learning CLI subcommand cleanly and print JSON summary."""
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if not args.direct:
+        if args.command == "assess":
+            out = _api_request(api_url=args.api_url, method="POST", path="/api/v1/learning/assessments", payload={})
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "plan":
+            payload = {
+                "title": args.title,
+                "goal": args.goal,
+                "target_departments": _parse_csv(args.departments),
+                "max_tasks_per_wave": args.max_tasks,
+                "step_timeout_seconds": args.timeout,
+                "auto_generate_wave": True,
+            }
+            out = _api_request(api_url=args.api_url, method="POST", path="/api/v1/learning/campaigns", payload=payload)
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "train":
+            cid = args.campaign_id.strip()
+            if not cid:
+                created = _api_request(
+                    api_url=args.api_url,
+                    method="POST",
+                    path="/api/v1/learning/campaigns",
+                    payload={
+                        "title": args.title,
+                        "goal": args.goal,
+                        "target_departments": _parse_csv(args.departments),
+                        "limits": {
+                            "max_tasks_per_wave": args.max_tasks,
+                            "max_retries_per_task": args.max_retries,
+                            "max_consecutive_failures": args.max_failures,
+                            "step_timeout_seconds": args.timeout,
+                            "max_tokens_per_wave": args.max_tokens,
+                        },
+                        "auto_generate_wave": True,
+                    },
+                )
+                assert isinstance(created, dict)
+                cid = str(created["campaign"]["campaign_id"])
+            res = _api_request(
+                api_url=args.api_url,
+                method="POST",
+                path=f"/api/v1/learning/campaigns/{cid}/start",
+                payload={"execute_mode": "sync", "max_tasks": args.max_tasks},
+                timeout=max(300.0, args.max_tasks * (args.timeout + 45.0)),
+            )
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "status":
+            if args.campaign_id.strip():
+                out = _api_request(
+                    api_url=args.api_url,
+                    method="GET",
+                    path=f"/api/v1/learning/campaigns/{args.campaign_id.strip()}",
+                )
+            else:
+                out = _api_request(api_url=args.api_url, method="GET", path="/api/v1/learning/overview")
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "resume":
+            out = _api_request(
+                api_url=args.api_url,
+                method="POST",
+                path=f"/api/v1/learning/campaigns/{args.campaign_id}/resume",
+                payload={"execute_mode": "sync"},
+                timeout=600.0,
+            )
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "extract-skills":
+            out = _api_request(
+                api_url=args.api_url,
+                method="POST",
+                path="/api/v1/learning/skills/extract",
+                payload={
+                    "min_occurrences": args.min_occurrences,
+                    "department": args.departments.strip() or None,
+                },
+            )
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            return 0
+
+    # --direct mode executes cleanly in-process against the shared SQLite container.
+    auth = _default_cli_auth()
+    c = build_application_container(
+        _default_cli_config(),
+        overrides=ApplicationOverrides(run_process_reconciler_on_startup=True),
+        now=datetime.now(timezone.utc),
+    )
+    try:
+        if args.command == "assess":
+            rec = c.capability_registry.run_initial_assessment(auth_context=auth)
+            print(json.dumps(rec.model_dump(mode="json"), indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "plan":
+            depts = _parse_csv(args.departments)
+            camp = c.learning_campaigns.create_campaign(
+                title=args.title,
+                goal=args.goal,
+                auth_context=auth,
+                target_departments=depts,
+                limits=CampaignLimits(max_tasks_per_wave=args.max_tasks, step_timeout_seconds=args.timeout),
+            )
+            gen = c.task_generator.generate_wave(campaign_id=camp.campaign_id, departments=depts, max_tasks=args.max_tasks)
+            added = c.learning_campaigns.enqueue_tasks(camp.campaign_id, gen, auth_context=auth)
+            print(
+                json.dumps(
+                    {
+                        "campaign": (c.learning_campaigns.get_campaign(camp.campaign_id) or camp).model_dump(mode="json"),
+                        "generated_tasks": [t.model_dump(mode="json") for t in added],
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        if args.command == "train":
+            cid = args.campaign_id.strip()
+            depts = _parse_csv(args.departments)
+            if not cid:
+                camp = c.learning_campaigns.create_campaign(
+                    title=args.title,
+                    goal=args.goal,
+                    auth_context=auth,
+                    target_departments=depts,
+                    limits=CampaignLimits(
+                        max_tasks_per_wave=args.max_tasks,
+                        max_retries_per_task=args.max_retries,
+                        max_consecutive_failures=args.max_failures,
+                        step_timeout_seconds=args.timeout,
+                        max_tokens_per_wave=args.max_tokens,
+                    ),
+                )
+                gen = c.task_generator.generate_wave(campaign_id=camp.campaign_id, departments=depts, max_tasks=args.max_tasks)
+                c.learning_campaigns.enqueue_tasks(camp.campaign_id, gen, auth_context=auth)
+                cid = camp.campaign_id
+            done = c.learning_campaigns.run_wave(
+                cid,
+                executor=lambda cm, ti, au: execute_campaign_task_via_coordinator(c, cm, ti, au),
+                auth_context=auth,
+                max_tasks=args.max_tasks,
+            )
+            print(
+                json.dumps(
+                    {
+                        "campaign": done.model_dump(mode="json"),
+                        "tasks": [t.model_dump(mode="json") for t in c.learning_campaigns.list_campaign_tasks(cid)],
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        if args.command == "status":
+            if args.campaign_id.strip():
+                camp = c.learning_campaigns.get_campaign(args.campaign_id.strip())
+                out = {
+                    "campaign": camp.model_dump(mode="json") if camp else None,
+                    "tasks": [t.model_dump(mode="json") for t in c.learning_campaigns.list_campaign_tasks(args.campaign_id.strip())],
+                }
+            else:
+                out = {
+                    **c.store.learning.get_learning_overview_counts(),
+                    "latest_assessment": (a.model_dump(mode="json") if (a := c.store.learning.get_latest_assessment()) else None),
+                }
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "resume":
+            done = c.learning_campaigns.resume_campaign(
+                args.campaign_id,
+                auth_context=auth,
+                executor=lambda cm, ti, au: execute_campaign_task_via_coordinator(c, cm, ti, au),
+            )
+            print(json.dumps(done.model_dump(mode="json"), indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "extract-skills":
+            created = c.skill_factory.extract_candidates_from_patterns(
+                auth_context=auth,
+                min_occurrences=args.min_occurrences,
+                department=args.departments.strip() or None,
+            )
+            print(json.dumps({"created_count": len(created), "candidates": [p.model_dump(mode="json") for p in created]}, indent=2, ensure_ascii=False))
+            return 0
+    finally:
+        shutdown_application(c)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_cli(sys.argv[1:]))

@@ -1,0 +1,456 @@
+"""Batch 4 & 5 E2E Verification: 17-step Continuous Learning lifecycle, Cross-Model Injection, API & CLI."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+import pytest
+
+from api.app import create_api_app
+from api.auth import LocalPolicyAuthResolver
+from api.bootstrap import ApplicationOverrides, build_application_container, shutdown_application
+from api.learning_cli import run_cli
+from core.governance.models import TrustedAuthContext
+from core.learning.campaigns import CampaignTaskExecutionOutcome
+from core.learning.models import LearningExperienceRecord
+from core.runtime.container_contracts import ApplicationConfig
+from engines.antigravity.skill_bridge import AntigravitySkillBridge
+from engines.connections import CredentialResolver, EngineConnectionRef
+from engines.contract import (
+    EngineAdapter,
+    EngineCapabilities,
+    EnginePlatformKind,
+    EngineRequest,
+    EngineResult,
+    EngineTelemetry,
+)
+from engines.providers.gemini import GoogleGeminiAdapter
+from engines.registry import EngineRegistry
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _op_auth() -> TrustedAuthContext:
+    return TrustedAuthContext(
+        actor_id="operator.alice",
+        actor_kind="human_operator",
+        auth_source="operator_session",
+        authenticated=True,
+        allowed_actions=["*"],
+        allowed_tools=["*"],
+    )
+
+
+def _cfg(tmp_path: Path) -> ApplicationConfig:
+    return ApplicationConfig(
+        db_path=tmp_path / "e2e_learning.db",
+        workspace_root=tmp_path / "ws",
+        output_root=tmp_path / "out",
+        managed_temp_root=tmp_path / "tmp",
+        runtime_dir=tmp_path / "rt",
+        agents_dir=REPO_ROOT / "agents",
+    )
+
+
+class _DeterministicLearningAdapter(EngineAdapter):
+    """EngineAdapter stub bridging live AntigravitySkillBridge and generating task deliverables."""
+
+    def __init__(self, bridge: AntigravitySkillBridge) -> None:
+        self._bridge = bridge
+        self.calls: list[dict[str, Any]] = []
+
+    @property
+    def provider_id(self) -> str:
+        return "antigravity"
+
+    @property
+    def adapter_id(self) -> str:
+        return "antigravity_cli"
+
+    @property
+    def platform_kind(self) -> EnginePlatformKind:
+        return "agent_execution_platform"
+
+    def get_capabilities(self, connection: EngineConnectionRef | None = None) -> EngineCapabilities:
+        return EngineCapabilities(
+            provider_id="antigravity",
+            adapter_id="antigravity_cli",
+            platform_kind="agent_execution_platform",
+            text_generation="SUPPORTED",
+            structured_output="SUPPORTED",
+            streaming="SUPPORTED",
+            native_tool_execution="SUPPORTED",
+            workspace_access="SUPPORTED",
+            session_continuation="SUPPORTED",
+            cancellation="SUPPORTED",
+            usage_telemetry="SUPPORTED",
+            requires_authentication=False,
+        )
+
+    def execute_cancellable(
+        self,
+        request: EngineRequest,
+        *,
+        connection: EngineConnectionRef | None = None,
+        on_event: object = None,
+        cancel_event: object = None,
+        on_cancel_controller: object = None,
+    ) -> EngineResult:
+        return self.execute(request, connection=connection)
+
+    def execute(
+        self,
+        request: EngineRequest,
+        *,
+        connection: EngineConnectionRef | None = None,
+        on_event: object = None,
+    ) -> EngineResult:
+        now = datetime.now(timezone.utc)
+        ws_dir = Path(request.workspace_path)
+        task_id = str(request.metadata.get("task_id") or "")
+        agent_id = str(request.metadata.get("agent_id") or "service.delivery_coordinator")
+        dept = str(request.metadata.get("department") or "service")
+        raw_req_sk = request.metadata.get("requested_skills")
+        req_sk = (
+            [s.strip() for s in raw_req_sk.split(",") if s.strip()]
+            if isinstance(raw_req_sk, str)
+            else list(raw_req_sk or [])
+        )
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        prep = self._bridge.prepare_slot_workspace(
+            ws_dir,
+            agent_id=agent_id,
+            department=dept,
+            extra_skills=req_sk,
+        )
+        self.calls.append(
+            {
+                "task_id": task_id,
+                "agent_id": agent_id,
+                "department": dept,
+                "requested_skills": req_sk,
+                "projected_skills": list(prep.projected_skills),
+            }
+        )
+        out_dir = ws_dir / "workspace" / task_id / "outputs" if task_id else ws_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
+        # Write expected output markdown cleanly so every generated campaign task delivers real content.
+        for fname in (
+            "triage_plan.md",
+            "research_brief.md",
+            "service_report.md",
+            "solution.md",
+            "qa_audit.md",
+            "skill_blueprint.md",
+            "result.md",
+        ):
+            (out_dir / fname).write_text(f"# Deliverable ({dept})\n\nCompleted for {task_id}.\n", encoding="utf-8")
+
+        return EngineResult(
+            request_id=request.request_id,
+            provider_id="antigravity",
+            adapter_id="antigravity_cli",
+            connection_id="default_antigravity",
+            platform_kind="agent_execution_platform",
+            status="SUCCEEDED",
+            response_text=f"Completed {dept} deliverable for {task_id}.",
+            started_at=now,
+            finished_at=now,
+            duration_ms=10,
+            telemetry=EngineTelemetry(
+                input_tokens=100,
+                output_tokens=50,
+                total_tokens=150,
+                duration_ms=10,
+                telemetry_status="VERIFIED_MEASURED",
+                telemetry_source="provider_cli",
+            ),
+            metadata={"projected_skills": list(prep.projected_skills)},
+        )
+
+
+def test_full_17_step_learning_e2e_via_http_api(tmp_path: Path) -> None:
+    """Prove all 17 steps of Part 12.3 end-to-end through FastAPI + real SQLite + Approval Gate."""
+    cfg = _cfg(tmp_path)
+    rt_skills_root = cfg.runtime_dir / "skills"
+    rt_skills_root.mkdir(parents=True, exist_ok=True)
+    holder: dict[str, Any] = {"svc": None}
+
+    def _lister() -> list[dict[str, str]]:
+        svc = holder["svc"]
+        if not svc:
+            return []
+        return [
+            {"id": d.skill_id, "name": (p.frontmatter.name if (p := svc.get_package(d.skill_id, d.version)) else d.skill_id), "description": d.summary}
+            for d in svc.list_approved_skills()
+        ]
+
+    def _locator(name: str) -> Path | None:
+        svc = holder["svc"]
+        if svc is None:
+            return None
+        ptr = svc.get_active_pointer(name)
+        if not ptr or not ptr.active_version:
+            return None
+        pkg = svc.get_package(name, ptr.active_version)
+        if not pkg or pkg.lifecycle_status != "APPROVED":
+            return None
+        p = rt_skills_root / "approved" / pkg.skill_id / pkg.version
+        return p if (p / "SKILL.md").is_file() else None
+
+    bridge = AntigravitySkillBridge(
+        host_skill_roots=[],
+        approved_skill_lister=_lister,
+        approved_skill_locator=_locator,
+    )
+    adapter = _DeterministicLearningAdapter(bridge)
+    reg = EngineRegistry()
+    reg.register_adapter(adapter, set_default_for_provider=True)
+
+    c = build_application_container(
+        cfg,
+        overrides=ApplicationOverrides(engine_registry=reg, run_process_reconciler_on_startup=True),
+        now=datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc),
+    )
+    holder["svc"] = c.skill_service
+    app = create_api_app(
+        c,
+        auth_resolver=LocalPolicyAuthResolver(api_token=None, actor_id="operator.alice"),
+        owns_container=False,
+    )
+    client = TestClient(app)
+
+    try:
+        # 1-3: Assess + create + run 2-task research/service campaign synchronously
+        asm_resp = client.post("/api/v1/learning/assessments", json={})
+        assert asm_resp.status_code == 201, asm_resp.text
+        assert client.get("/api/v1/learning/assessments/latest").status_code == 200
+
+        cmp_resp = client.post(
+            "/api/v1/learning/campaigns",
+            json={
+                "title": "E2E 17-Step Service Learning",
+                "goal": "Research and practice service reporting then reuse skill across agents.",
+                "target_departments": ["service"],
+                "max_tasks_per_wave": 2,
+                "auto_generate_wave": True,
+            },
+        )
+        assert cmp_resp.status_code == 201, cmp_resp.text
+        cmp_id = cmp_resp.json()["campaign"]["campaign_id"]
+
+        # 4-6: Run wave -> agents execute, runtime saves Experience rows cleanly
+        run_resp = client.post(
+            f"/api/v1/learning/campaigns/{cmp_id}/start",
+            json={"execute_mode": "sync", "max_tasks": 2},
+        )
+        assert run_resp.status_code == 200, run_resp.text
+        done_camp = run_resp.json()["campaign"]
+        assert done_camp["status"] == "COMPLETED", json.dumps(run_resp.json(), indent=2)
+        assert done_camp["progress"]["completed"] == 2
+
+        exps_resp = client.get("/api/v1/learning/experiences?department=service")
+        assert exps_resp.status_code == 200
+        exps = exps_resp.json()
+        assert len(exps) >= 2
+
+        # Seed one more matching tag so extraction deterministically creates candidate if wave picked distinct caps
+        target_cap = exps[0]["capability_tags"][0]
+        c.store.learning.upsert_experience(
+            LearningExperienceRecord(
+                idempotency_key="e2e:extra:seed",
+                task_id="tsk_e2e_seed",
+                department="service",
+                classification="SUCCESSFUL",
+                task_status="COMPLETED",
+                qa_status="VERIFIED_PASS",
+                capability_tags=[target_cap],
+                summary="Seed repeated capability execution for Skill extraction.",
+                lessons=["Follow standard schema and validate output."],
+                created_at=datetime(2026, 12, 5, 12, 2, tzinfo=timezone.utc),
+            )
+        )
+
+        # 7-8: Extract Skill Candidate via HTTP API
+        ext_resp = client.post(
+            "/api/v1/learning/skills/extract",
+            json={"min_occurrences": 2, "department": "service", "max_candidates": 2},
+        )
+        assert ext_resp.status_code == 201, ext_resp.text
+        cands = ext_resp.json()["candidates"]
+        assert len(cands) >= 1
+        cand = cands[0]
+        skill_id, version = cand["skill_id"], cand["version"]
+
+        # 9-11: Run IT review + QA benchmark + Master proposal via HTTP API
+        bm_resp = client.post(
+            f"/api/v1/skills/{skill_id}/{version}/review-and-benchmark",
+            json={"transfer_score": 0.92},
+        )
+        assert bm_resp.status_code == 200, bm_resp.text
+        prop = bm_resp.json()["activation_proposal"]
+        assert bm_resp.json()["it_review"]["passed"] is True
+        assert bm_resp.json()["benchmark"]["benchmark_status"] == "PASSED"
+        assert prop["proposal_status"] == "PENDING_APPROVAL"
+        approval_id = prop["approval_id"]
+
+        # 12: Human operator approves in Approval Center API, then activates skill
+        dec_resp = client.post(
+            f"/api/v1/approvals/{approval_id}/decide",
+            json={"decision": "APPROVED", "reason": "Verified A/B pass and safe contract."},
+        )
+        assert dec_resp.status_code == 200, dec_resp.text
+
+        act_resp = client.post(
+            f"/api/v1/skills/{skill_id}/{version}/activate",
+            json={"proposal_id": prop["proposal_id"], "approval_id": approval_id},
+        )
+        assert act_resp.status_code == 200, act_resp.text
+        assert act_resp.json()["package"]["lifecycle_status"] == "APPROVED"
+
+        # 13-16: Trigger a DIFFERENT task/agent on similar non-identical prompt -> discovers, projects & uses skill
+        cap_rec = c.capability_registry.get_capability(target_cap)
+        assert cap_rec is not None
+        transfer_task = c.task_generator.build_transfer_task(
+            campaign_id=cmp_id,
+            capability=cap_rec,
+            skill_id=skill_id,
+            sequence_index=99,
+            wave_number=2,
+        )
+        sub_resp = client.post(
+            "/api/v1/tasks",
+            json={
+                "title": transfer_task.title,
+                "prompt": f"{transfer_task.prompt} ({cand['frontmatter']['name']})",
+                "execute_mode": "sync",
+                "orchestration_mode": "auto",
+                "skills": [skill_id],
+            },
+        )
+        assert sub_resp.status_code == 201, sub_resp.text
+        assert any(skill_id in call["projected_skills"] for call in adapter.calls)
+
+        # 17: Verify Overview, Knowledge, Compatibility & Skill Health endpoints show real accumulated truth
+        ov_resp = client.get("/api/v1/learning/overview")
+        assert ov_resp.status_code == 200
+        ov = ov_resp.json()
+        assert ov["experience_count"] >= 3
+        assert ov["approved_skill_count"] >= 1
+        assert ov["knowledge_entry_count"] >= 1
+        assert ov["total_measured_tokens"] >= 150
+        assert ov["total_actual_cost_usd"] is None
+
+        health_resp = client.get(f"/api/v1/skills/{skill_id}/health")
+        assert health_resp.status_code == 200
+        assert health_resp.json()["invocations_observed"] >= 1
+
+        compat_resp = client.get(f"/api/v1/learning/compatibility?skill_id={skill_id}")
+        assert compat_resp.status_code == 200
+        assert len(compat_resp.json()) >= 1
+    finally:
+        shutdown_application(c)
+
+
+def test_cross_model_gemini_skill_injection_and_budget_api(tmp_path: Path) -> None:
+    """Verify GoogleGeminiAdapter injects approved SKILL.md cleanly and budget API registers policies."""
+    captured_posts: list[dict[str, Any]] = []
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "modelVersion": "gemini-2.5-flash",
+                "candidates": [{"content": {"parts": [{"text": "Gemini OK"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 20, "candidatesTokenCount": 10, "totalTokenCount": 30},
+            }
+
+    def _fake_post(url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float) -> _FakeResp:
+        captured_posts.append({"url": url, "body": json})
+        return _FakeResp()
+
+    class _MemCred(CredentialResolver):
+        def resolve_secret(self, credential_ref: str) -> str | None:
+            return "test-dummy-token-value" if credential_ref == "env:TEST_GEMINI" else None
+
+        def is_configured(self, credential_ref: str) -> bool:
+            return credential_ref == "env:TEST_GEMINI"
+
+    gemini = GoogleGeminiAdapter(
+        credential_resolver=_MemCred(),
+        http_post=_fake_post,  # type: ignore[arg-type]
+        default_model_id="gemini-2.5-flash",
+        default_credential_ref="env:TEST_GEMINI",
+        skill_markdown_resolver=lambda sid: (
+            "# Standardized Playbook\nVerify inputs and write clean output."
+            if sid == "skill_shared_ops"
+            else None
+        ),
+    )
+    req = EngineRequest(
+        provider_id="google_gemini",
+        model_id="gemini-2.5-flash",
+        prompt="Summarize report",
+        context="Base system context",
+        workspace_path=str(tmp_path),
+        metadata={"requested_skills": "skill_shared_ops"},
+    )
+    res = gemini.execute(req)
+    assert res.status == "SUCCEEDED"
+    assert res.metadata.get("injected_skills") == ["skill_shared_ops"]
+    sys_text = captured_posts[0]["body"]["systemInstruction"]["parts"][0]["text"]
+    assert "Verified AI-Village Skills" in sys_text
+    assert "skill_shared_ops" in sys_text
+
+    # Budget registration endpoint works cleanly
+    c = build_application_container(_cfg(tmp_path), now=datetime(2026, 12, 5, 12, 30, tzinfo=timezone.utc))
+    app = create_api_app(
+        c,
+        auth_resolver=LocalPolicyAuthResolver(api_token=None, actor_id="operator.alice"),
+        owns_container=False,
+    )
+    client = TestClient(app)
+    try:
+        b_resp = client.post(
+            "/api/v1/resources/budgets",
+            json={
+                "scope_kind": "PROVIDER_MODEL",
+                "scope_ref": "antigravity",
+                "provider_id": "antigravity",
+                "total_tokens_limit": 200000,
+                "warning_ratio": 0.8,
+                "critical_ratio": 1.0,
+                "policy_note": "Learning wave token budget limit",
+            },
+        )
+        assert b_resp.status_code == 201, b_resp.text
+        lst = client.get("/api/v1/resources/budgets")
+        assert lst.status_code == 200
+        assert len(lst.json()) >= 1
+    finally:
+        shutdown_application(c)
+
+
+def test_learning_cli_direct_assess_plan_and_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Verify api.learning_cli runs assess, plan, and status cleanly in --direct mode."""
+    monkeypatch.setenv("AI_VILLAGE_RUNTIME_DIR", str(tmp_path / "rt"))
+    monkeypatch.setenv("AI_VILLAGE_DB_PATH", str(tmp_path / "cli.db"))
+    monkeypatch.setenv("AI_VILLAGE_WORKSPACE_ROOT", str(tmp_path / "ws"))
+    monkeypatch.setenv("AI_VILLAGE_OUTPUT_ROOT", str(tmp_path / "out"))
+
+    assert run_cli(["--direct", "assess"]) == 0
+    out_assess = json.loads(capsys.readouterr().out)
+    assert out_assess["snapshot"]["capabilities_total"] >= 20
+
+    assert run_cli(["--direct", "plan", "--departments", "it,qa", "--max-tasks", "2"]) == 0
+    out_plan = json.loads(capsys.readouterr().out)
+    assert len(out_plan["generated_tasks"]) == 2
+
+    assert run_cli(["--direct", "status"]) == 0
+    out_status = json.loads(capsys.readouterr().out)
+    assert out_status["campaign_count"] == 1

@@ -1591,6 +1591,27 @@ class WorkerSessionLifecycleService:
             and self._engines.connections.get(stored.binding.connection_id) is not None
             else None
         )
+        step_meta: dict[str, str | int | float | bool | None] = {
+            "task_id": stored.binding.task_id,
+            "run_id": stored.binding.run_id,
+            "session_id": stored.session.session_id,
+            "agent_id": stored.binding.agent_id,
+            "step_id": stored.binding.step_id,
+            "department": manifest.department,
+            "pinned_manifest_revision": stored.binding.pinned_manifest_revision,
+            "private_context_namespace": stored.binding.private_context_namespace,
+            "correlation_id": stored.binding.correlation_id,
+        }
+        raw_req_meta_skills = request.metadata.get("requested_skills") if isinstance(request.metadata, dict) else None
+        extra_meta_skills = (
+            [s.strip() for s in raw_req_meta_skills.split(",") if s.strip()]
+            if isinstance(raw_req_meta_skills, str)
+            else list(raw_req_meta_skills or [])
+        )
+        merged_req_skills = list(dict.fromkeys([*(request.requested_skills or []), *extra_meta_skills]))
+        if merged_req_skills:
+            step_meta["requested_skills"] = ",".join(merged_req_skills)
+
         return EngineRequest(
             provider_id=stored.binding.provider_id,
             adapter_id=manifest.engine.adapter_id,
@@ -1609,17 +1630,7 @@ class WorkerSessionLifecycleService:
             ),
             denied_paths=list(_SENSITIVE_DENIED_PATHS),
             deny_shell_commands=False,
-            metadata={
-                "task_id": stored.binding.task_id,
-                "run_id": stored.binding.run_id,
-                "session_id": stored.session.session_id,
-                "agent_id": stored.binding.agent_id,
-                "step_id": stored.binding.step_id,
-                "department": manifest.department,
-                "pinned_manifest_revision": stored.binding.pinned_manifest_revision,
-                "private_context_namespace": stored.binding.private_context_namespace,
-                "correlation_id": stored.binding.correlation_id,
-            },
+            metadata=step_meta,
         )
 
     def _validate_handoffs_if_requested(

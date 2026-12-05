@@ -24,6 +24,8 @@ from core.governance.models import TrustedAuthContext
 from core.learning.capabilities import CapabilityRegistryService
 from core.learning.campaigns import LearningCampaignService
 from core.learning.experience import ExperienceCaptureService
+from core.learning.skill_factory import SkillFactoryOrchestrator
+from core.learning.task_generator import AutonomousTaskGenerator
 from core.optimization.cleanup import PostTaskCleanupService
 from core.optimization.scheduler import ExecutionSchedulerService
 from core.orchestration.delivery import CollaborationDeliveryService
@@ -43,7 +45,7 @@ from core.skills.service import SkillLifecycleService
 from core.tasks.lifecycle import WorkflowLifecycleController
 from core.tools.registry import ToolRegistry
 from core.tools.runtime import ToolRuntime
-from engines.antigravity.skill_bridge import load_r1_specialist_manifests
+from engines.antigravity.skill_bridge import AntigravitySkillBridge, load_r1_specialist_manifests
 from engines.connections import CredentialResolver, EngineConnectionRef, EnvCredentialResolver
 from engines.contract import EngineAdapter
 from engines.provider_manager import ProviderManagementService
@@ -122,6 +124,9 @@ class ApplicationContainer:
     process_service: ProcessDepartmentService
     cleanup_service: PostTaskCleanupService
     skill_service: SkillLifecycleService
+    skill_factory: SkillFactoryOrchestrator
+    task_generator: AutonomousTaskGenerator
+    skill_bridge: AntigravitySkillBridge
     flow_library: FlowLibraryService
     process_reconciler: ProcessLearningReconciler
     capability_registry: CapabilityRegistryService
@@ -249,14 +254,67 @@ def build_application_container(
         agent_registry=agent_registry,
     )
 
+    skills_root = config.runtime_dir / "skills"
+    skills_root.mkdir(parents=True, exist_ok=True)
+    skill_service_holder: dict[str, SkillLifecycleService | None] = {"svc": None}
+
+    def _list_approved_village_skills() -> list[dict[str, str]]:
+        svc = skill_service_holder["svc"]
+        if svc is None:
+            return []
+        items: list[dict[str, str]] = []
+        for d in svc.list_approved_skills():
+            pkg = svc.get_package(d.skill_id, d.version)
+            items.append(
+                {
+                    "id": d.skill_id,
+                    "name": pkg.frontmatter.name if pkg is not None else d.skill_id,
+                    "description": d.summary,
+                }
+            )
+        return items
+
+    def _locate_approved_village_skill(skill_name: str) -> Path | None:
+        svc = skill_service_holder["svc"]
+        if svc is None:
+            return None
+        ptr = svc.get_active_pointer(skill_name)
+        if ptr is None or ptr.active_version is None:
+            return None
+        pkg = svc.get_package(skill_name, ptr.active_version)
+        if pkg is None or pkg.lifecycle_status != "APPROVED" or pkg.storage_zone != "approved":
+            return None
+        cand = skills_root / "approved" / pkg.skill_id / pkg.version
+        return cand if (cand / "SKILL.md").is_file() else None
+
+    shared_skill_bridge = AntigravitySkillBridge(
+        approved_skill_lister=_list_approved_village_skills,
+        approved_skill_locator=_locate_approved_village_skill,
+    )
+
+    def _read_approved_skill_markdown(skill_name: str) -> str | None:
+        svc = skill_service_holder["svc"]
+        if svc is None:
+            return None
+        try:
+            return svc.get_active_skill_markdown(skill_name)
+        except Exception:
+            return None
+
     cred_resolver = ovr.credential_resolver or EnvCredentialResolver()
     engine_registry = ovr.engine_registry or EngineRegistry()
     if ovr.engine_registry is None:
         if engine_registry.get_adapter("antigravity_cli") is None:
-            engine_registry.register_adapter(AntigravityEngineAdapter(), set_default_for_provider=True)
+            engine_registry.register_adapter(
+                AntigravityEngineAdapter(skill_bridge=shared_skill_bridge),
+                set_default_for_provider=True,
+            )
         if engine_registry.get_adapter("google_gemini_api") is None:
             engine_registry.register_adapter(
-                GoogleGeminiAdapter(credential_resolver=cred_resolver),
+                GoogleGeminiAdapter(
+                    credential_resolver=cred_resolver,
+                    skill_markdown_resolver=_read_approved_skill_markdown,
+                ),
                 set_default_for_provider=True,
             )
     for extra in ovr.extra_adapters:
@@ -440,8 +498,6 @@ def build_application_container(
         artifact_vault=artifact_vault,
         knowledge_vault=evidence_vault,
     )
-    skills_root = config.runtime_dir / "skills"
-    skills_root.mkdir(parents=True, exist_ok=True)
     skill_service = SkillLifecycleService(
         skills_root=skills_root,
         repo=store.skills,
@@ -450,6 +506,7 @@ def build_application_container(
         improvement_repo=store.process,
         retrospective_repo=store.process,
     )
+    skill_service_holder["svc"] = skill_service
     flow_library = FlowLibraryService(store.flows)
     process_service = ProcessDepartmentService(
         permission_manager=permission_manager,
@@ -509,6 +566,28 @@ def build_application_container(
         repo=store.learning,
         journal=store.events,
     )
+    task_generator = AutonomousTaskGenerator(
+        repo=store.learning,
+        capabilities=capability_registry,
+    )
+    skill_factory = SkillFactoryOrchestrator(
+        learning_repo=store.learning,
+        skill_service=skill_service,
+        process_service=process_service,
+        capabilities=capability_registry,
+        journal=store.events,
+    )
+
+    def _discover_skills_for_step(*, prompt: str, agent_id: str, **_kwargs: Any) -> list[str]:
+        rec = agent_registry.get_agent(agent_id)
+        dept = rec.manifest.department if rec else None
+        allowed_tools = list(rec.manifest.tools.allowed) if rec else []
+        return skill_factory.discover_approved_skills_for_task(
+            prompt=prompt,
+            department=dept,
+            agent_allowed_tools=allowed_tools,
+            limit=3,
+        )
     startup_recovery = StartupRecoveryService(
         task_reader=store.tasks,
         run_reader=store.runs,
@@ -565,6 +644,7 @@ def build_application_container(
         provider_manager=provider_manager,
         deliverable_renderer=render_deliverable_bytes,
         experience_capture_hook=experience_capture.capture_from_task_outcome,
+        skill_discovery_fn=_discover_skills_for_step,
     )
     unified_runtime = UnifiedAgentRuntime(coordinator=coordinator)
     command_service = ApplicationCommandService(coordinator=coordinator)
@@ -635,6 +715,9 @@ def build_application_container(
         process_service=process_service,
         cleanup_service=cleanup_service,
         skill_service=skill_service,
+        skill_factory=skill_factory,
+        task_generator=task_generator,
+        skill_bridge=shared_skill_bridge,
         flow_library=flow_library,
         process_reconciler=process_reconciler,
         capability_registry=capability_registry,

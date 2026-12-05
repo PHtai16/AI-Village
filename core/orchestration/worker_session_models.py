@@ -311,6 +311,7 @@ class WorkerExecutionRequest(BaseModel):
     handoff_ids: list[str] = Field(default_factory=list, max_length=32)
     require_acknowledged_handoffs: bool = False
     expected_artifacts: list[str] = Field(default_factory=list, max_length=32)
+    requested_skills: list[str] = Field(default_factory=list, max_length=32)
     additional_context: str | None = Field(default=None, max_length=8000)
     metadata: dict[str, Any] = Field(default_factory=dict)
     verification_tier: VerificationTier = "OFFLINE_INTEGRATION_VERIFIED"
