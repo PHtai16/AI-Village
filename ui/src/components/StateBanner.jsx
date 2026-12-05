@@ -3,8 +3,16 @@ import { getStatusMeta } from '../lib/statusLabels.js';
 export function LoadingState({ label = 'Đang tải dữ liệu...' }) {
   return (
     <div className="state-box state-loading" role="status" aria-live="polite">
-      <span className="spinner-dot" aria-hidden="true" />
-      <span>{label}</span>
+      <div className="state-loading-inner">
+        <div className="state-content">
+          <span className="spinner-dot" aria-hidden="true" />
+          <span>{label}</span>
+        </div>
+        <div className="skeleton-bars" aria-hidden="true">
+          <span className="skeleton-bar" style={{ width: '78%' }} />
+          <span className="skeleton-bar" style={{ width: '54%' }} />
+        </div>
+      </div>
     </div>
   );
 }
@@ -59,14 +67,14 @@ export function StatusBadge({ status }) {
 
 export function formatMetricOrUnavailable(value, suffix = '') {
   if (value === null || value === undefined) {
-    return 'Không có dữ liệu từ Provider';
+    return <span className="null-metric-badge">Không có dữ liệu từ Provider</span>;
   }
   return `${value}${suffix}`;
 }
 
 export function formatCostUsdOrUnavailable(value) {
   if (value === null || value === undefined) {
-    return 'Không có dữ liệu từ Provider';
+    return <span className="null-metric-badge">Không có dữ liệu từ Provider</span>;
   }
   return `$${Number(value).toFixed(6)}`;
 }

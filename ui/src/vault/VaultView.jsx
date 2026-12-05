@@ -17,6 +17,7 @@ export function VaultView({ routeParams }) {
   const [leftId, setLeftId] = useState('');
   const [rightId, setRightId] = useState('');
   const [comparison, setComparison] = useState(null);
+  const [diffMode, setDiffMode] = useState('unified');
 
   const [trashItems, setTrashItems] = useState([]);
   const [selectedTrashIds, setSelectedTrashIds] = useState([]);
@@ -186,6 +187,32 @@ export function VaultView({ routeParams }) {
   }, [artifacts, artifactQuery, qaFilter]);
 
   const selectedArtifact = artifacts.find((a) => a.artifact_id === selectedArtifactId) || null;
+  const sameKeyVersions = useMemo(() => {
+    if (!selectedArtifact) return [];
+    return artifacts
+      .filter((a) => a.logical_key === selectedArtifact.logical_key)
+      .sort((a, b) => Number(a.version_number || 0) - Number(b.version_number || 0));
+  }, [artifacts, selectedArtifact]);
+
+  const splitDiffRows = useMemo(() => {
+    const lines = comparison?.diff_lines || [];
+    const rows = [];
+    let leftNum = 1;
+    let rightNum = 1;
+    for (const line of lines) {
+      if (line.startsWith('---') || line.startsWith('+++') || line.startsWith('@@')) {
+        rows.push({ kind: 'meta', left: line, right: line, ln: '', rn: '' });
+      } else if (line.startsWith('-')) {
+        rows.push({ kind: 'del', left: line.slice(1), right: '', ln: leftNum++, rn: '' });
+      } else if (line.startsWith('+')) {
+        rows.push({ kind: 'add', left: '', right: line.slice(1), ln: '', rn: rightNum++ });
+      } else {
+        const text = line.startsWith(' ') ? line.slice(1) : line;
+        rows.push({ kind: 'ctx', left: text, right: text, ln: leftNum++, rn: rightNum++ });
+      }
+    }
+    return rows;
+  }, [comparison]);
 
   return (
     <div className="vault-view">
@@ -349,6 +376,46 @@ export function VaultView({ routeParams }) {
                   </button>
                 </div>
 
+                {sameKeyVersions.length > 0 ? (
+                  <div className="version-timeline" aria-label="Dòng thời gian phiên bản Artifact">
+                    <span className="muted-text" style={{ fontSize: '0.78rem', fontWeight: 600 }}>
+                      Lịch sử phiên bản:
+                    </span>
+                    <div className="version-nodes">
+                      {sameKeyVersions.map((ver, vIdx) => (
+                        <button
+                          key={ver.artifact_id}
+                          type="button"
+                          className={
+                            ver.artifact_id === selectedArtifact.artifact_id
+                              ? 'filter-chip active'
+                              : 'filter-chip'
+                          }
+                          onClick={() => setSelectedArtifactId(ver.artifact_id)}
+                        >
+                          v{ver.version}
+                          {vIdx === sameKeyVersions.length - 1 ? ' (Mới nhất)' : ''}
+                        </button>
+                      ))}
+                      {sameKeyVersions.length > 1 ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            const prev = sameKeyVersions[sameKeyVersions.length - 2];
+                            const latest = sameKeyVersions[sameKeyVersions.length - 1];
+                            setLeftId(prev.artifact_id);
+                            setRightId(latest.artifact_id);
+                            setActiveTab('compare');
+                          }}
+                        >
+                          So sánh với bản trước
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="preview-box">
                   <h3>Xem trước ({preview?.preview_kind || 'Đang kiểm tra'})</h3>
                   {!preview ? (
@@ -428,10 +495,26 @@ export function VaultView({ routeParams }) {
               </select>
             </label>
           </div>
-          <div style={{ marginTop: '0.75rem' }}>
+          <div className="panel-header" style={{ marginTop: '0.75rem' }}>
             <button type="button" className="btn btn-primary btn-sm" onClick={handleCompare}>
               Đối chiếu hai phiên bản
             </button>
+            <div className="filter-chips" role="group" aria-label="Chế độ xem Diff">
+              <button
+                type="button"
+                className={diffMode === 'unified' ? 'filter-chip active' : 'filter-chip'}
+                onClick={() => setDiffMode('unified')}
+              >
+                Unified Diff
+              </button>
+              <button
+                type="button"
+                className={diffMode === 'split' ? 'filter-chip active' : 'filter-chip'}
+                onClick={() => setDiffMode('split')}
+              >
+                Split Diff (Song song)
+              </button>
+            </div>
           </div>
           {comparison ? (
             <div className="stack-gap" style={{ marginTop: '1rem' }}>
@@ -440,7 +523,24 @@ export function VaultView({ routeParams }) {
                 <strong>{comparison.identical_bytes ? 'Có' : 'Khác nhau'}</strong>
               </div>
               {comparison.diff_lines?.length ? (
-                <pre className="code-pre">{comparison.diff_lines.join('\n')}</pre>
+                diffMode === 'split' ? (
+                  <div className="split-diff-table" role="region" aria-label="Đối chiếu song song">
+                    {splitDiffRows.map((r, rIdx) => (
+                      <div key={rIdx} className={`split-diff-row split-kind-${r.kind}`}>
+                        <div className={r.kind === 'del' ? 'split-diff-cell diff-del' : 'split-diff-cell'}>
+                          <span className="split-ln tabular-nums">{r.ln}</span>
+                          <code>{r.left}</code>
+                        </div>
+                        <div className={r.kind === 'add' ? 'split-diff-cell diff-add' : 'split-diff-cell'}>
+                          <span className="split-ln tabular-nums">{r.rn}</span>
+                          <code>{r.right}</code>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <pre className="code-pre">{comparison.diff_lines.join('\n')}</pre>
+                )
               ) : (
                 <pre className="code-pre">{JSON.stringify(comparison.summary_metrics, null, 2)}</pre>
               )}

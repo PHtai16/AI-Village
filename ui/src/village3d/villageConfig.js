@@ -464,6 +464,8 @@ export function deriveVillageWorldState({
   meetings = [],
   actionInbox = [],
   notifications = [],
+  engines = [],
+  latestQaVerdict = null,
 }) {
   const taskById = new Map();
   (tasks || []).forEach((t) => {
@@ -572,6 +574,33 @@ export function deriveVillageWorldState({
 
   const pendingInboxCount = (actionInbox || []).length;
   const unreadNotificationCount = (notifications || []).filter((n) => !n.read).length;
+  const pendingApprovals = overview?.pending_approvals_count || 0;
+
+  let engineLedState = 'idle';
+  let enginePill = '';
+  if (Array.isArray(engines) && engines.length > 0) {
+    const statuses = engines.map((e) => String(e.status || '').toUpperCase());
+    if (statuses.some((s) => ['DEGRADED', 'UNAVAILABLE'].includes(s))) {
+      engineLedState = 'warn';
+      enginePill = '▲ Engine sự cố';
+    } else if (statuses.some((s) => ['VERIFIED_AVAILABLE', 'ONLINE', 'HEALTHY'].includes(s))) {
+      engineLedState = 'online';
+      enginePill = '● Engine Online';
+    }
+  }
+
+  const diegeticPills = {
+    'mc.action_inbox': pendingApprovals > 0 ? `🔔 ${pendingApprovals} chờ duyệt` : '',
+    'mc.meeting_room': activeMeetings.length > 0 ? `🤝 Đang họp (${activeMeetings.length})` : '',
+    'mc.qa_station':
+      latestQaVerdict === 'VERIFIED_PASS'
+        ? '✓ QA PASS'
+        : latestQaVerdict === 'VERIFIED_FAIL'
+        ? '✕ QA FAIL'
+        : '',
+    'mc.engine_status': enginePill,
+    'mc.operations_monitor': (overview?.active_tasks || 0) > 0 ? `⚡ ${overview.active_tasks} task chạy` : '',
+  };
 
   return {
     departmentLayouts: deptLayouts,
@@ -584,5 +613,7 @@ export function deriveVillageWorldState({
     pendingInboxCount,
     unreadNotificationCount,
     activeTasksCount: overview?.active_tasks || 0,
+    diegeticPills,
+    engineLedState,
   };
 }

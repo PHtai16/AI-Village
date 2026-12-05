@@ -31,6 +31,7 @@ export function FloatingHud({
   fallback2D,
   onGpuChange,
   catalogOpen,
+  drawerOpen = false,
   onToggleCatalog,
   onFocusPreset,
   onOpenInboxDrawer,
@@ -149,7 +150,7 @@ export function FloatingHud({
   const pendingApprovals = overview?.pending_approvals_count ?? 0;
 
   return (
-    <div className="v25-hud-layer">
+    <div className={drawerOpen ? 'v25-hud-layer v25-hud-split' : 'v25-hud-layer'}>
       {toastMessage ? (
         <div className="v25-toast-banner" role="status" aria-live="polite">
           {toastMessage}
@@ -353,6 +354,9 @@ export function FloatingHud({
             </button>
             <button type="button" className="v25-preset-btn" onClick={() => onFocusPreset('meeting')}>
               Phòng họp
+            </button>
+            <button type="button" className="v25-preset-btn" onClick={() => onFocusPreset('departments')}>
+              Khu Phòng ban
             </button>
             <button type="button" className="v25-preset-btn" onClick={() => onFocusPreset('vault')}>
               Kho Vault

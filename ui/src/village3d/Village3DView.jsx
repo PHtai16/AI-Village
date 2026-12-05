@@ -6,6 +6,7 @@ import { StatusBadge } from '../components/StateBanner.jsx';
 import { MissionControlHome } from '../dashboard/MissionControlHome.jsx';
 import { ResourceAndSettingsView } from '../dashboard/ResourceAndSettingsView.jsx';
 import { TaskDashboardView } from '../dashboard/TaskDashboardView.jsx';
+import { apiClient } from '../lib/apiClient.js';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
 import { MeetingRoomView } from '../meetings/MeetingRoomView.jsx';
@@ -74,6 +75,41 @@ export function Village3DView({ routeParams }) {
   const [drawerObject, setDrawerObject] = useState(null);
   const [selectedDept, setSelectedDept] = useState(null);
   const [selectedAgentState, setSelectedAgentState] = useState(null);
+  const [engines, setEngines] = useState([]);
+  const [latestQaVerdict, setLatestQaVerdict] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiClient
+      .listEngineStatuses(false)
+      .then((list) => {
+        if (!cancelled) setEngines(list || []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [lastSequence]);
+
+  const latestQaTask = tasks.find((t) => ['COMPLETED', 'FAILED'].includes(t.status)) || null;
+  useEffect(() => {
+    let cancelled = false;
+    if (!latestQaTask?.task_id) {
+      setLatestQaVerdict(null);
+      return undefined;
+    }
+    apiClient
+      .getTaskQa(latestQaTask.task_id)
+      .then((res) => {
+        if (!cancelled) setLatestQaVerdict(res?.overall_verdict || null);
+      })
+      .catch(() => {
+        if (!cancelled) setLatestQaVerdict(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [latestQaTask?.task_id, latestQaTask?.status]);
 
   const worldState = useMemo(
     () =>
@@ -85,14 +121,19 @@ export function Village3DView({ routeParams }) {
         meetings,
         actionInbox,
         notifications,
+        engines,
+        latestQaVerdict,
       }),
-    [overview, tasks, departments, agents, meetings, actionInbox, notifications]
+    [overview, tasks, departments, agents, meetings, actionInbox, notifications, engines, latestQaVerdict]
   );
 
   const handleSelectObject = useCallback((spec) => {
     setSelectedDept(null);
     setSelectedAgentState(null);
     setDrawerObject(spec);
+    if (spec?.position) {
+      engineRef.current?.focusPosition?.(spec.position);
+    }
   }, []);
 
   const handleSelectDepartment = useCallback((deptLayout) => {
@@ -113,11 +154,25 @@ export function Village3DView({ routeParams }) {
 
   useEffect(() => {
     const objId = routeParams?.get('object');
+    const focusId = routeParams?.get('focus');
+    const agentId = routeParams?.get('agent');
     if (objId) {
       const found = VILLAGE_MC_OBJECTS.find((o) => o.componentId === objId);
-      if (found) setDrawerObject(found);
+      if (found) {
+        setDrawerObject(found);
+        engineRef.current?.focusPosition?.(found.position);
+      }
+    } else if (focusId) {
+      const found = VILLAGE_MC_OBJECTS.find((o) => o.componentId === focusId);
+      if (found) {
+        engineRef.current?.focusPosition?.(found.position);
+      }
+    } else if (agentId && worldState.agentStates[agentId]) {
+      const st = worldState.agentStates[agentId];
+      setSelectedAgentState(st);
+      engineRef.current?.focusPosition?.(st.anchor);
     }
-  }, [routeParams]);
+  }, [routeParams, agents.length]);
 
   useEffect(() => {
     if (fallback2D || !canvasWrapRef.current) return undefined;
@@ -132,7 +187,7 @@ export function Village3DView({ routeParams }) {
         if (!hit) {
           setHoverLabel('');
         } else if (hit.pickType === 'mc_object') {
-          setHoverLabel(`${hit.spec.label} (${hit.componentId})`);
+          setHoverLabel(`${hit.spec.label} · ${hit.spec.shortLabel}`);
         } else if (hit.pickType === 'department') {
           setHoverLabel(`Phòng ban: ${hit.deptLayout.name}`);
         } else if (hit.pickType === 'agent') {
@@ -168,9 +223,9 @@ export function Village3DView({ routeParams }) {
 
   useEffect(() => {
     if (engineRef.current && !fallback2D) {
-      engineRef.current.setPaused(Boolean(drawerObject));
+      engineRef.current.setPaused(false);
     }
-  }, [drawerObject, fallback2D]);
+  }, [fallback2D]);
 
   useEffect(() => {
     if (!subscribeVillageEvents) return undefined;
@@ -242,6 +297,7 @@ export function Village3DView({ routeParams }) {
         fallback2D={fallback2D}
         onGpuChange={handleGpuChange}
         catalogOpen={catalogOpen}
+        drawerOpen={Boolean(drawerObject)}
         onToggleCatalog={() => setCatalogOpen((prev) => !prev)}
         onFocusPreset={(preset) => engineRef.current?.focusCamera?.(preset)}
         onOpenInboxDrawer={handleOpenInboxDrawer}
@@ -387,6 +443,13 @@ export function Village3DView({ routeParams }) {
                 <code className="mono">{drawerObject.componentId}</code>
               </div>
               <div className="row-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => engineRef.current?.focusPosition?.(drawerObject.position)}
+                >
+                  🎯 Focus vật thể
+                </button>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"

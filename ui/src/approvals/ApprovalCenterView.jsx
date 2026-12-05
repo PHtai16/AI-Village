@@ -91,30 +91,76 @@ export function ApprovalCenterView({ routeParams }) {
             <EmptyState title="Không có yêu cầu nào đang chờ quyết định" />
           ) : (
             <ul className="compact-list">
-              {actionInbox.map((item) => (
-                <li key={item.item_id} className="list-row">
-                  <div>
-                    <div className="row-title">
-                      <StatusBadge status={item.severity} />
-                      <StatusBadge status={item.kind} />
-                      <strong>{item.title}</strong>
+              {actionInbox.map((item) => {
+                const sev = String(item.severity || '').toUpperCase();
+                const riskClass =
+                  sev === 'HIGH' || sev === 'CRITICAL'
+                    ? 'list-row inbox-row-high'
+                    : sev === 'MEDIUM'
+                    ? 'list-row inbox-row-medium'
+                    : 'list-row inbox-row-low';
+                const matchedApproval =
+                  item.kind === 'APPROVAL'
+                    ? approvals.find(
+                        (a) =>
+                          a.status === 'PENDING' &&
+                          (String(item.item_id || '').includes(a.approval_id) ||
+                            a.approval_id === item.reference_id ||
+                            a.target_resource === item.target_resource)
+                      ) || approvals.find((a) => a.status === 'PENDING')
+                    : null;
+                return (
+                  <li key={item.item_id} className={riskClass}>
+                    <div>
+                      <div className="row-title">
+                        <StatusBadge status={item.severity} />
+                        <StatusBadge status={item.kind} />
+                        <strong>{item.title}</strong>
+                      </div>
+                      <div className="muted-text">{item.summary}</div>
+                      <div className="muted-text tabular-nums">
+                        Hành động yêu cầu: <code>{item.required_action}</code> · {formatDateTime(item.created_at)}
+                      </div>
                     </div>
-                    <div className="muted-text">{item.summary}</div>
-                    <div className="muted-text tabular-nums">
-                      Hành động yêu cầu: <code>{item.required_action}</code> · {formatDateTime(item.created_at)}
+                    <div className="row-actions">
+                      {matchedApproval ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => handleDecision(matchedApproval.approval_id, 'APPROVED')}
+                          >
+                            Phê duyệt nhanh
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => {
+                              setReasonByApproval((prev) => ({
+                                ...prev,
+                                [matchedApproval.approval_id]:
+                                  prev[matchedApproval.approval_id] || QUICK_RATIONALES[1],
+                              }));
+                              handleDecision(matchedApproval.approval_id, 'REJECTED');
+                            }}
+                          >
+                            Từ chối
+                          </button>
+                        </>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() =>
+                          item.kind === 'APPROVAL' ? setActiveTab('approvals') : navigateTo(item.target_path)
+                        }
+                      >
+                        Xử lý ngay
+                      </button>
                     </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() =>
-                      item.kind === 'APPROVAL' ? setActiveTab('approvals') : navigateTo(item.target_path)
-                    }
-                  >
-                    Xử lý ngay
-                  </button>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>

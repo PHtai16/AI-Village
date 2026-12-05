@@ -846,3 +846,89 @@ def test_fast_conversational_qa_skips_engine_plan_and_populates_direct_answer(tm
         assert bundle["artifacts"][0]["text_preview"]
     finally:
         shutdown_application(container)
+
+
+def test_stage1_stage2_slideover_pip_accent_search_and_split_diff(tmp_path: Path) -> None:
+    """Verify Slide-Over Drawer width, Ctrl+K accent-free search, 2D PiP Minimap, Eco preset & Split Diff toggle."""
+    from playwright.sync_api import sync_playwright
+
+    adapter = _WaveAndPlanTestAdapter(plan_json_text="plain text")
+    reg = EngineRegistry()
+    reg.register_adapter(adapter, set_default_for_provider=True)
+    container = build_application_container(
+        _make_cfg(tmp_path, seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg),
+        now=_utc(),
+    )
+    app = create_api_app(
+        container,
+        auth_resolver=LocalPolicyAuthResolver(api_token=None, actor_id="operator.alice"),
+        static_ui_dir=UI_DIST_DIR,
+        owns_container=False,
+    )
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    th = threading.Thread(target=srv.run, daemon=True)
+    th.start()
+    base_url = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        try:
+            import urllib.request
+
+            with urllib.request.urlopen(f"{base_url}/api/v1/health", timeout=1.0) as r:
+                if r.status == 200:
+                    break
+        except Exception:
+            time.sleep(0.1)
+
+    page_errors: list[str] = []
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = ctx.new_page()
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            # 1. Start on 2D Vault Comparison Board -> verify Split Diff toggle & Live PiP Minimap
+            page.goto(f"{base_url}/#/vault?tab=compare", wait_until="domcontentloaded")
+            page.get_by_role("button", name="Split Diff (Song song)").wait_for(timeout=15000)
+            page.get_by_role("button", name="Split Diff (Song song)").click()
+
+            pip = page.get_by_test_id("village-pip-minimap")
+            pip.wait_for(timeout=10000)
+            assert pip.is_visible()
+            pip.locator(".pip-pill-toggle").click()
+            page.get_by_label("Sơ đồ vị trí trực tiếp các phòng ban và nhân sự AI").wait_for(timeout=5000)
+
+            # 2. Press Ctrl+K and search without Vietnamese accents: "tu ho so"
+            page.keyboard.press("Control+k")
+            search_box = page.get_by_label("Tìm nhanh lệnh, màn hình, tác vụ hoặc nhân sự")
+            search_box.wait_for(timeout=5000)
+            search_box.fill("tu ho so")
+            option = page.get_by_role("option", name="Tủ hồ sơ").first
+            option.wait_for(timeout=5000)
+            option.click()
+
+            # 3. Verify jump to #/village with non-blocking right Slide-Over Drawer leaving 2.5D Village visible
+            drawer = page.locator(".village-drawer")
+            drawer.wait_for(timeout=15000)
+            drawer.get_by_role("button", name="🎯 Focus vật thể").wait_for(timeout=5000)
+            drawer_box = drawer.bounding_box()
+            assert drawer_box is not None and drawer_box["width"] < 1440 * 0.65, f"Drawer too wide: {drawer_box}"
+
+            # 4. Close drawer, verify Departments preset & Eco mode render cleanly
+            drawer.get_by_role("button", name="Đóng về Làng 3D").click()
+            page.get_by_role("button", name="Khu Phòng ban").click()
+            page.get_by_label("Chế độ đồ họa 3D").select_option("eco")
+            page.wait_for_timeout(200)
+            assert not page_errors, f"Uncaught errors: {page_errors}"
+
+            ctx.close()
+            browser.close()
+    finally:
+        srv.should_exit = True
+        th.join(timeout=5.0)
+        shutdown_application(container)

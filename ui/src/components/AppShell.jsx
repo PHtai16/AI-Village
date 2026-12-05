@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { NAV_GROUPS, NAV_ROUTES, navigateTo } from '../lib/routes.js';
 import { CommandPalette } from './CommandPalette.jsx';
@@ -6,14 +6,43 @@ import { GlobalSearchBar } from './GlobalSearchBar.jsx';
 import { LiveOpsStrip } from './LiveOpsStrip.jsx';
 import { NotificationBell } from './NotificationBell.jsx';
 import { StatusBadge } from './StateBanner.jsx';
+import { VillagePipMinimap } from './VillagePipMinimap.jsx';
 
 export function AppShell({ activeRoute, children }) {
   const { connectionState, lastSequence, actionInbox, overview, uiTheme, setUiTheme } = useMissionControl();
   const [menuOpen, setMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [toastInfo, setToastInfo] = useState(null);
+  const prevCountsRef = useRef(null);
   const isFullBleed = activeRoute === 'village';
 
   const incidentCount = (overview?.blocked_tasks ?? 0) + (overview?.failed_tasks ?? 0);
+
+  useEffect(() => {
+    if (!overview) return;
+    const completed = overview.completed_tasks ?? 0;
+    const pendingApr = overview.pending_approvals_count ?? 0;
+    const prev = prevCountsRef.current;
+    prevCountsRef.current = { completed, pendingApr };
+    if (!prev) return;
+    if (pendingApr > prev.pendingApr) {
+      setToastInfo({
+        text: `🔔 Có ${pendingApr} yêu cầu cần phê duyệt mới`,
+        targetPath: '#/approvals?tab=approvals',
+      });
+    } else if (completed > prev.completed) {
+      setToastInfo({
+        text: '✨ Nhiệm vụ vừa hoàn thành trong AI Village',
+        targetPath: '#/tasks?tab=checklist',
+      });
+    }
+  }, [overview?.completed_tasks, overview?.pending_approvals_count]);
+
+  useEffect(() => {
+    if (!toastInfo) return undefined;
+    const timer = setTimeout(() => setToastInfo(null), 5500);
+    return () => clearTimeout(timer);
+  }, [toastInfo]);
 
   useEffect(() => {
     function onGlobalKeyDown(e) {
@@ -205,6 +234,32 @@ export function AppShell({ activeRoute, children }) {
       </div>
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      <VillagePipMinimap />
+
+      {toastInfo ? (
+        <div className="global-toast-banner" role="status" aria-live="polite">
+          <span>{toastInfo.text}</span>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => {
+              const target = toastInfo.targetPath;
+              setToastInfo(null);
+              navigateTo(target);
+            }}
+          >
+            Xem ngay
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            aria-label="Đóng thông báo"
+            onClick={() => setToastInfo(null)}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
