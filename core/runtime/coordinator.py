@@ -17,6 +17,7 @@ from core.contracts.identifiers import (
     ensure_not_secret,
     new_event_id,
     new_evidence_id,
+    scrub_secret_text,
     validate_aware_datetime,
     validate_safe_relative_path,
 )
@@ -1123,6 +1124,38 @@ class ApplicationCoordinator:
             archived_ids.append(sub.artifact.artifact_id)
         return archived_ids
 
+    def _build_handoff_context_excerpt(
+        self,
+        *,
+        dep_id: str,
+        target_step_id: str,
+        dep_artifacts: Sequence[str],
+    ) -> str:
+        """Build a secret-scrubbed handoff summary containing up to 1000 chars of upstream output."""
+        base = f"Step '{dep_id}' output handed off to '{target_step_id}'."
+        metadata_repo = getattr(self._handoffs, "_metadata", None)
+        if metadata_repo is None or not dep_artifacts:
+            return base
+        ws_root = self._config.workspace_root.resolve()
+        for art_id in dep_artifacts:
+            try:
+                art = metadata_repo.get_artifact(art_id)
+                rel = str(getattr(art, "relative_path", "") or "").strip() if art is not None else ""
+                if not rel or not rel.lower().endswith((".md", ".txt", ".json", ".yaml", ".yml", ".csv", ".py")):
+                    continue
+                cand = (ws_root / rel).resolve()
+                if not cand.is_relative_to(ws_root) or not cand.is_file():
+                    continue
+                raw = cand.read_text(encoding="utf-8", errors="replace").strip()
+                if not raw:
+                    continue
+                excerpt = scrub_secret_text(raw[:4000])[:1000].strip()
+                if excerpt:
+                    return f"{base}\n\n[Upstream Deliverable Excerpt ({rel})]\n{excerpt}"[:1950]
+            except Exception as exc:
+                logger.debug("Upstream handoff excerpt skipped for artifact '%s': %s", art_id, exc)
+        return base
+
     def _run_step_handoffs(
         self,
         *,
@@ -1156,8 +1189,15 @@ class ApplicationCoordinator:
                 ]
                 if existing_h:
                     handoff_ids.append(existing_h[-1].handoff.handoff_id)
+                    if existing_h[-1].handoff.context_package is not None:
+                        packages.append(existing_h[-1].handoff.context_package)
                     continue
             from_agent, from_session, dep_artifacts = step_producers[dep_id]
+            handoff_summary = self._build_handoff_context_excerpt(
+                dep_id=dep_id,
+                target_step_id=step.step_id,
+                dep_artifacts=dep_artifacts,
+            )
             ts1 = self._next_ts(floor=timestamp)
             created = self._handoffs.create_and_validate_handoff(
                 HandoffCreateRequest(
@@ -1176,7 +1216,7 @@ class ApplicationCoordinator:
                     workspace_root=str(self._config.workspace_root),
                     target_workspace_scope=_resolve_step_workspace_scope(task.task_id, step),
                     artifact_ids=dep_artifacts,
-                    input_context_summary=f"Step '{dep_id}' output handed off to '{step.step_id}'.",
+                    input_context_summary=handoff_summary,
                     expected_next_action=f"Execute step '{step.step_id}' using verified dependency output.",
                     require_verified_artifacts=False,
                     allow_self_handoff=(from_agent == target_agent_id),
@@ -1217,6 +1257,8 @@ class ApplicationCoordinator:
                 )
             )
             handoff_ids.append(acked.handoff.handoff_id)
+            if acked.handoff.context_package is not None:
+                packages.append(acked.handoff.context_package)
         return packages, handoff_ids
 
     def _maybe_run_auto_review_meeting(
@@ -2226,6 +2268,10 @@ class ApplicationCoordinator:
                         step_extra = getattr(step_cfg, "additional_context", None) if step_cfg else None
                         if step_extra:
                             step_brief_parts.append(str(step_extra))
+                        for pkg in handoff_pkgs:
+                            src_sum = getattr(pkg, "source_summary", None) if not isinstance(pkg, str) else pkg
+                            if src_sum:
+                                step_brief_parts.append(str(src_sum))
                         retry_note = retry_notes_by_step.get(step_id)
                         if retry_note:
                             step_brief_parts.append(retry_note)

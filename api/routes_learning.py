@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from api.auth import get_read_service, map_domain_exception
+from api.auth import get_command_service, get_read_service, map_domain_exception
 from core.departments.process_models import PatternAnalysisRequest
 from core.departments.resources_models import RegisterBudgetPolicyRequest
 from core.governance.models import TrustedAuthContext
@@ -19,6 +19,8 @@ from core.learning.models import (
     LearningCampaignTaskRecord,
     LearningOverviewDTO,
 )
+from core.learning.task_generator import get_collaboration_scenario
+from core.runtime.application_services import SubmitTaskCommand
 from core.runtime.pipeline import PipelineExecutionRequest, PipelineStepInput
 from core.skills.models import ActivateSkillRequest, RollbackSkillRequest
 from storage.knowledge.models import KnowledgeSearchQuery
@@ -36,6 +38,61 @@ _DEPARTMENT_AGENT_MAP: dict[str, str] = {
     "service": "service.delivery_coordinator",
     "vault": "vault.archive_curator",
 }
+
+_COLLAB_DEPARTMENT_AGENT_MAP: dict[str, str] = {
+    "hr": "hr.role_architect",
+    "it": "it.backend_architect",
+    "marketing": "marketing.data_analyst",
+    "process": "process.retrospective_coach",
+    "qa": "qa.security_auditor",
+    "reception": "reception.intake_analyst",
+    "resources": "resources.quota_controller",
+    "service": "service.doc_intelligence",
+    "vault": "vault.knowledge_curator",
+}
+
+
+def _build_department_knowledge_context(
+    c: Any,
+    department: str,
+    auth: TrustedAuthContext,
+    *,
+    max_chars: int = 1800,
+) -> str:
+    """Fetch top curated academic/standard Vault entries for a department as prompt grounding."""
+    vault = getattr(c, "evidence_vault", None)
+    if vault is None:
+        return ""
+    try:
+        res = vault.search_knowledge(
+            KnowledgeSearchQuery(query_text="", department=department, limit=2),
+            auth_context=auth,
+            timestamp=datetime.now(timezone.utc),
+        )
+    except Exception as exc:
+        logger.debug("Knowledge lookup skipped for department '%s': %s", department, exc)
+        return ""
+    hits = list(getattr(res, "hits", []) or [])
+    if not hits:
+        return ""
+    lines: list[str] = ["[Department Academic & Reference Vault Context]"]
+    used = len(lines[0])
+    for hit in hits:
+        entry = getattr(hit, "entry", hit)
+        title = str(getattr(entry, "title", "") or "").strip()
+        body = str(getattr(entry, "content_markdown", "") or "").strip()
+        meta = getattr(entry, "metadata", None) or {}
+        sources = meta.get("sources") if isinstance(meta, dict) else None
+        src_note = f" (Sources: {', '.join(str(s) for s in sources[:3])})" if sources else ""
+        snippet = f"- {title}{src_note}: {body[:750]}"
+        if used + len(snippet) + 2 > max_chars:
+            remain = max_chars - used - 2
+            if remain > 60:
+                lines.append(snippet[:remain].rstrip() + "...")
+            break
+        lines.append(snippet)
+        used += len(snippet) + 1
+    return "\n".join(lines) if len(lines) > 1 else ""
 
 
 def execute_campaign_task_via_coordinator(
@@ -55,12 +112,17 @@ def execute_campaign_task_via_coordinator(
     agent_limit = float(agent_rec.manifest.limits.timeout_seconds) if agent_rec is not None else 120.0
     step_timeout = min(float(camp.limits.step_timeout_seconds), agent_limit, 120.0)
 
+    knowledge_ctx = _build_department_knowledge_context(c, task_item.department, auth, max_chars=1800)
+    grounded_prompt = (
+        f"{knowledge_ctx}\n\n{task_item.prompt}" if knowledge_ctx else task_item.prompt
+    )
+
     expected_outputs = list(task_item.expected_outputs or ["workspace/{task_id}/outputs/result.md"])
     criteria = list(task_item.acceptance_criteria or ["Deliverable verified cleanly on disk."])
     step_spec = PipelineStepInput(
         step_id="step_01_practice",
         title=task_item.title[:180],
-        description=task_item.prompt[:3900],
+        description=grounded_prompt[:3900],
         depends_on=[],
         required_capabilities=cap_hints,
         expected_outputs=expected_outputs,
@@ -81,7 +143,7 @@ def execute_campaign_task_via_coordinator(
 
     res = c.coordinator.execute_pipeline(
         PipelineExecutionRequest(
-            prompt=task_item.prompt,
+            prompt=grounded_prompt[:1750],
             title=task_item.title[:190],
             auth_context=auth,
             steps=[step_spec],
@@ -273,9 +335,11 @@ def create_learning_router(
                 max_consecutive_failures=int(body.get("max_consecutive_failures", 2)),
                 step_timeout_seconds=float(body.get("step_timeout_seconds", 120.0)),
                 max_tokens_per_wave=(int(body["max_tokens_per_wave"]) if body.get("max_tokens_per_wave") is not None else None),
+                max_failure_rate=float(body.get("max_failure_rate", 0.6)),
             )
             depts = [str(d).strip() for d in (body.get("target_departments") or []) if str(d).strip()]
             cap_ids = [str(x).strip() for x in (body.get("target_capability_ids") or []) if str(x).strip()]
+            track = str(body.get("track") or "standard").strip()
             camp = c.learning_campaigns.create_campaign(
                 title=str(body.get("title") or "AI-Village Autonomous Training Wave"),
                 goal=str(body.get("goal") or "Practice missing capabilities across departments and verify outcomes."),
@@ -292,6 +356,7 @@ def create_learning_router(
                     departments=depts,
                     max_tasks=limits.max_tasks_per_wave,
                     wave_number=1,
+                    track=track,
                 )
                 generated = c.learning_campaigns.enqueue_tasks(camp.campaign_id, tasks, auth_context=auth)
                 camp = c.learning_campaigns.get_campaign(camp.campaign_id) or camp
@@ -314,11 +379,13 @@ def create_learning_router(
             next_wave = max((t.wave_number for t in existing), default=0) + 1
             depts = [str(d).strip() for d in ((body or {}).get("departments") or camp.target_departments) if str(d).strip()]
             max_tasks = int((body or {}).get("max_tasks") or camp.limits.max_tasks_per_wave)
+            track = str((body or {}).get("track") or "standard").strip()
             tasks = c.task_generator.generate_wave(
                 campaign_id=campaign_id,
                 departments=depts,
                 max_tasks=max_tasks,
                 wave_number=next_wave,
+                track=track,
             )
             added = c.learning_campaigns.enqueue_tasks(campaign_id, tasks, auth_context=auth)
             updated = c.learning_campaigns.get_campaign(campaign_id) or camp
@@ -476,6 +543,186 @@ def create_learning_router(
             return {
                 "created_count": len(created),
                 "candidates": [pkg.model_dump(mode="json") for pkg in created],
+            }
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/learning/knowledge", status_code=201)
+    def ingest_learning_knowledge(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "knowledge.write", "learning:knowledge:create")
+            title = str(body.get("title") or "").strip()
+            content = str(body.get("content_markdown") or "").strip()
+            if not title or not content:
+                raise ValueError("Knowledge title and content_markdown must not be blank.")
+            dept_raw = body.get("department")
+            dept = str(dept_raw).strip() if dept_raw else None
+            category = str(body.get("category") or "standard").strip()
+            tags = [str(t).strip() for t in (body.get("tags") or []) if str(t).strip()]
+            sources = [str(s).strip() for s in (body.get("sources") or []) if str(s).strip()]
+            now = datetime.now(timezone.utc)
+
+            existing = c.evidence_vault.search_knowledge(
+                KnowledgeSearchQuery(query_text=title[:120], department=dept, limit=10),
+                auth_context=auth,
+                timestamp=now,
+            )
+            for hit in getattr(existing, "hits", []) or []:
+                ent = getattr(hit, "entry", hit)
+                if str(getattr(ent, "title", "")).strip().lower() == title.lower() and getattr(ent, "department", None) == dept:
+                    return {"created": False, "entry": ent.model_dump(mode="json")}
+
+            meta = dict(body.get("metadata") or {}) if isinstance(body.get("metadata"), dict) else {}
+            if sources:
+                meta["sources"] = sources
+            saved = c.evidence_vault.record_knowledge(
+                auth_context=auth,
+                title=title[:200],
+                category=category,  # type: ignore[arg-type]
+                content_markdown=content,
+                timestamp=now,
+                access_scope="global",
+                department=dept,
+                tags=tags,
+                metadata=meta,
+                approval_status="APPROVED",
+            )
+            return {"created": True, "entry": saved.model_dump(mode="json")}
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/learning/collaboration/run", status_code=201)
+    def run_cross_department_collaboration(request: Request, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.create", "learning:collaboration:run")
+            payload = body or {}
+            scenario_name = str(payload.get("scenario") or "research_pipeline").strip().lower()
+            raw_steps = payload.get("steps")
+            if isinstance(raw_steps, list) and raw_steps:
+                title = str(payload.get("title") or f"[COLLAB] Custom Multi-Department Workflow ({scenario_name})")
+                capability_id = str(payload.get("capability_id") or "cross_dept_multi_step_delivery")
+                steps_raw = raw_steps
+            else:
+                tpl = get_collaboration_scenario(scenario_name)
+                title = str(payload.get("title") or tpl["title"])
+                capability_id = str(payload.get("capability_id") or tpl["capability_id"])
+                steps_raw = tpl["steps"]
+
+            now = datetime.now(timezone.utc)
+            step_specs: list[PipelineStepInput] = []
+            all_outputs: list[str] = []
+            all_criteria: list[str] = []
+            departments_involved: list[str] = []
+
+            for idx, item in enumerate(steps_raw, start=1):
+                dept = str(item.get("department") or "service").strip().lower()
+                if dept not in departments_involved:
+                    departments_involved.append(dept)
+                depends = [str(d) for d in (item.get("depends_on") or [])]
+                fallback_agent = (
+                    _COLLAB_DEPARTMENT_AGENT_MAP.get(dept, "service.doc_intelligence")
+                    if depends
+                    else _DEPARTMENT_AGENT_MAP.get(dept, "service.delivery_coordinator")
+                )
+                agent_id = str(item.get("agent_id") or fallback_agent)
+                agent_rec = c.agent_registry.get_agent(agent_id)
+                cap_hints = (
+                    list(agent_rec.manifest.capabilities.skills[:1])
+                    if agent_rec is not None and agent_rec.manifest.capabilities.skills
+                    else ["workspace_artifact_authoring"]
+                )
+                agent_limit = float(agent_rec.manifest.limits.timeout_seconds) if agent_rec is not None else 120.0
+                step_timeout = min(float(item.get("timeout_seconds") or 120.0), agent_limit, 120.0)
+                exp_outs = [str(o) for o in (item.get("expected_outputs") or [f"workspace/{{task_id}}/outputs/step_{idx:02d}.md"])]
+                read_paths = [str(p) for p in (item.get("allowed_read_paths") or [])]
+                crits = [str(cr) for cr in (item.get("acceptance_criteria") or ["Deliverable verified cleanly on disk."])]
+                k_ctx = _build_department_knowledge_context(c, dept, auth, max_chars=900)
+                step_prompt = str(item.get("prompt") or item.get("description") or f"Complete step {idx} for {dept}.")
+                grounded = f"{k_ctx}\n\n{step_prompt}" if k_ctx else step_prompt
+                step_specs.append(
+                    PipelineStepInput(
+                        step_id=str(item.get("step_id") or f"step_{idx:02d}_{dept}"),
+                        title=str(item.get("title") or f"{dept.upper()} Step {idx}")[:180],
+                        description=grounded[:3900],
+                        depends_on=depends,
+                        required_capabilities=cap_hints,
+                        allowed_read_paths=read_paths,
+                        expected_outputs=exp_outs,
+                        allowed_write_paths=exp_outs,
+                        required_tools=[],
+                        acceptance_criteria=crits,
+                        proposed_agent_ids=[agent_id],
+                        timeout_seconds=step_timeout,
+                    )
+                )
+                all_outputs.extend(o for o in exp_outs if o not in all_outputs)
+                all_criteria.extend(cr for cr in crits if cr not in all_criteria)
+
+            summary_prompt = (
+                f"{title}\nDepartments: {', '.join(departments_involved)}.\n"
+                + "\n".join(f"- {s.step_id} ({', '.join(s.proposed_agent_ids)}): {s.title}" for s in step_specs)
+            )[:1750]
+            queued = get_command_service(c).submit_task(
+                SubmitTaskCommand(
+                    prompt=summary_prompt,
+                    title=title[:190],
+                    acceptance_criteria=all_criteria[:50],
+                    execute_immediately=False,
+                    auto_plan=False,
+                    orchestration_mode="team",
+                    auth_context=auth,
+                    timestamp=now,
+                )
+            )
+            pipe_req = PipelineExecutionRequest(
+                task_id=queued.task_id,
+                prompt=summary_prompt,
+                title=title[:190],
+                conversation_id=queued.conversation_id,
+                steps=step_specs,
+                required_outputs=all_outputs,
+                acceptance_criteria=all_criteria[:50],
+                auto_plan=False,
+                orchestration_mode="team",
+                auto_meeting=bool(payload.get("auto_meeting", False)),
+                safe_retry=False,
+                max_retries=0,
+                timeout_seconds=120.0,
+                metadata={
+                    "learning_stage": "TRANSFER",
+                    "collaboration_scenario": scenario_name,
+                    "capability_id": capability_id,
+                    "departments_involved": ",".join(departments_involved),
+                },
+                auth_context=auth,
+                timestamp=now,
+            )
+            execute_mode = str(payload.get("execute_mode") or "background").strip().lower()
+            if execute_mode == "background" and background_submitter is not None:
+                background_submitter(lambda: c.coordinator.execute_pipeline(pipe_req))
+                return {
+                    "accepted": True,
+                    "execute_mode": "background",
+                    "task_id": queued.task_id,
+                    "conversation_id": queued.conversation_id,
+                    "scenario": scenario_name,
+                    "departments": departments_involved,
+                    "status": queued.status,
+                }
+
+            res = c.coordinator.execute_pipeline(pipe_req)
+            return {
+                "accepted": True,
+                "execute_mode": "sync",
+                "task_id": res.task_id,
+                "run_id": res.run_id,
+                "status": res.task_status,
+                "qa_status": res.qa_status,
+                "artifact_ids": res.artifact_ids,
+                "scenario": scenario_name,
+                "departments": departments_involved,
             }
         except Exception as exc:
             raise map_domain_exception(exc) from exc

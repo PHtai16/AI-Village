@@ -132,6 +132,8 @@ class _DeterministicLearningAdapter(EngineAdapter):
                 "task_id": task_id,
                 "agent_id": agent_id,
                 "department": dept,
+                "prompt": request.prompt,
+                "context": request.context or "",
                 "requested_skills": req_sk,
                 "projected_skills": list(prep.projected_skills),
             }
@@ -147,6 +149,18 @@ class _DeterministicLearningAdapter(EngineAdapter):
             "qa_audit.md",
             "skill_blueprint.md",
             "result.md",
+            "01_intake_brief.md",
+            "02_prisma_research.md",
+            "03_vault_knowledge_card.md",
+            "academic_intake_framework.md",
+            "academic_research_synthesis.md",
+            "academic_service_deliverable.md",
+            "academic_it_architecture.md",
+            "academic_qa_matrix.md",
+            "academic_process_playbook.md",
+            "academic_finops_policy.md",
+            "academic_competency_model.md",
+            "academic_vault_standard.md",
         ):
             (out_dir / fname).write_text(f"# Deliverable ({dept})\n\nCompleted for {task_id}.\n", encoding="utf-8")
 
@@ -644,3 +658,147 @@ def test_learning_cli_flags_after_subcommand_and_background_polling(
     out_resume = json.loads(capsys.readouterr().out)
     assert out_resume["campaign"]["status"] == "COMPLETED"
     assert poll_state["gets"] == 2
+
+
+def test_academic_knowledge_ingestion_track_and_collaboration_dag(tmp_path: Path) -> None:
+    """Verify academic knowledge ingestion/dedup, academic_research wave track, and 3-step cross-dept collaboration DAG."""
+    bridge = AntigravitySkillBridge(host_skill_roots=[])
+    adapter = _DeterministicLearningAdapter(bridge)
+    reg = EngineRegistry()
+    reg.register_adapter(adapter, set_default_for_provider=True)
+    c = build_application_container(
+        _cfg(tmp_path),
+        overrides=ApplicationOverrides(engine_registry=reg, run_process_reconciler_on_startup=True),
+        now=datetime(2026, 12, 5, 14, 0, tzinfo=timezone.utc),
+    )
+    app = create_api_app(
+        c,
+        auth_resolver=LocalPolicyAuthResolver(api_token=None, actor_id="operator.alice"),
+        owns_container=False,
+    )
+    client = TestClient(app)
+    try:
+        # 1. Ingest academic doc & verify deduplication + search
+        doc_payload = {
+            "department": "marketing",
+            "title": "PRISMA 2020 Systematic Review Standard",
+            "category": "standard",
+            "content_markdown": "Follow PRISMA 2020 27-item checklist for structured evidence synthesis.",
+            "tags": ["academic", "prisma"],
+            "sources": ["https://www.prisma-statement.org/"],
+        }
+        r1 = client.post("/api/v1/learning/knowledge", json=doc_payload)
+        assert r1.status_code == 201, r1.text
+        assert r1.json()["created"] is True
+        r2 = client.post("/api/v1/learning/knowledge", json=doc_payload)
+        assert r2.status_code == 201
+        assert r2.json()["created"] is False
+
+        k_list = client.get("/api/v1/learning/knowledge?department=marketing")
+        assert k_list.status_code == 200
+        assert k_list.json()["total_hits"] >= 1
+
+        # 2. Generate academic_research wave cleanly without fingerprint collision with standard track
+        cmp_std = client.post(
+            "/api/v1/learning/campaigns",
+            json={
+                "title": "Std Wave",
+                "target_departments": ["marketing"],
+                "max_tasks_per_wave": 1,
+                "track": "standard",
+            },
+        )
+        assert cmp_std.status_code == 201
+        cmp_acad = client.post(
+            "/api/v1/learning/campaigns",
+            json={
+                "title": "Academic Wave",
+                "target_departments": ["marketing", "it"],
+                "max_tasks_per_wave": 2,
+                "track": "academic_research",
+            },
+        )
+        assert cmp_acad.status_code == 201, cmp_acad.text
+        acad_tasks = cmp_acad.json()["generated_tasks"]
+        assert len(acad_tasks) == 2
+        assert all(t["stage"] == "RESEARCH" for t in acad_tasks)
+        assert all("Knowledge Vault" in t["prompt"] for t in acad_tasks)
+
+        # 3. Execute 3-step collaboration DAG synchronously -> verifies Vault injection + 3 dept calls + COMPLETED
+        col_resp = client.post(
+            "/api/v1/learning/collaboration/run",
+            json={"scenario": "research_pipeline", "execute_mode": "sync"},
+        )
+        assert col_resp.status_code == 201, col_resp.text
+        col_data = col_resp.json()
+        assert col_data["status"] == "COMPLETED"
+        assert col_data["departments"] == ["reception", "marketing", "vault"]
+        assert any("PRISMA 2020 Systematic Review Standard" in call["prompt"] for call in adapter.calls)
+        assert any("[Upstream Deliverable Excerpt" in call["context"] for call in adapter.calls)
+    finally:
+        shutdown_application(c)
+
+
+def test_learning_cli_ingest_doc_and_collaborate_commands(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify api.learning_cli ingest-doc and collaborate HTTP polling work cleanly."""
+    from api import learning_cli
+
+    seen_calls: list[tuple[str, str, dict[str, Any] | None]] = []
+    task_polls = {"count": 0}
+
+    def _fake_request(*, api_url: str, method: str, path: str, payload: dict[str, Any] | None = None, timeout: float = 180.0) -> Any:
+        assert api_url == "http://127.0.0.1:8123"
+        seen_calls.append((method, path, payload))
+        if method == "POST" and path == "/api/v1/learning/knowledge":
+            return {"created": True, "entry": {"knowledge_id": "knw_cli_1", **(payload or {})}}
+        if method == "POST" and path == "/api/v1/learning/collaboration/run":
+            return {"accepted": True, "execute_mode": "background", "task_id": "task_col_1", "status": "QUEUED"}
+        if method == "GET" and path == "/api/v1/tasks/task_col_1":
+            task_polls["count"] += 1
+            return {"task_id": "task_col_1", "status": "RUNNING" if task_polls["count"] == 1 else "COMPLETED"}
+        return {"ok": True}
+
+    monkeypatch.setattr(learning_cli, "_api_request", _fake_request)
+    monkeypatch.setattr(learning_cli.time, "sleep", lambda _s: None)
+
+    assert (
+        run_cli(
+            [
+                "ingest-doc",
+                "--api-url",
+                "http://127.0.0.1:8123",
+                "--department",
+                "it",
+                "--title",
+                "RFC 9457 Summary",
+                "--content",
+                "Standard problem details JSON object.",
+                "--source-url",
+                "https://www.rfc-editor.org/rfc/rfc9457.html",
+            ]
+        )
+        == 0
+    )
+    out_ing = json.loads(capsys.readouterr().out)
+    assert out_ing["entry"]["knowledge_id"] == "knw_cli_1"
+
+    assert (
+        run_cli(
+            [
+                "collaborate",
+                "--scenario",
+                "engineering_delivery",
+                "--poll-interval",
+                "0.1",
+                "--api-url",
+                "http://127.0.0.1:8123",
+            ]
+        )
+        == 0
+    )
+    out_col = json.loads(capsys.readouterr().out)
+    assert out_col["status"] == "COMPLETED"
+    assert task_polls["count"] == 2

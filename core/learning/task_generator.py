@@ -15,6 +15,13 @@ from core.learning.models import (
     utc_now,
 )
 
+_EXECUTION_BUDGET_RULE = (
+    "Execution budget: Reply directly in a single turn with the complete self-contained Markdown "
+    "deliverable (300-450 words, concise tables, at most one <= 25 line code snippet). "
+    "Do NOT call read_file, search_web, run_command, or scan unrelated files inside this turn; "
+    "the coordinator automatically writes and hashes your Markdown output inside workspace/{{task_id}}/outputs/."
+)
+
 # Concise domain-grounded task generators per department ensuring isolated outputs inside workspace/{task_id}/outputs/.
 _DEPT_STAGE_SPECS: dict[str, dict[str, Any]] = {
     "reception": {
@@ -28,7 +35,8 @@ _DEPT_STAGE_SPECS: dict[str, dict[str, Any]] = {
             "Triage the ambiguous multi-part user brief cleanly inside workspace/{{task_id}}/outputs/triage_plan.md:\n"
             "Brief: 'Build a monthly department KPI CSV summary, clarify whether Vietnamese executive DOCX is needed, "
             "and separate an urgent API timeout alert from regular work.'\n"
-            "Deliver a structured triage matrix with severity, routing department, and missing inputs."
+            "Deliver a structured triage matrix with severity, routing department, and missing inputs.\n"
+            + _EXECUTION_BUDGET_RULE
         ),
     },
     "marketing": {
@@ -41,7 +49,8 @@ _DEPT_STAGE_SPECS: dict[str, dict[str, Any]] = {
             "[Learning Practice - {cap_id} ({stage})]\n"
             "Synthesize an evidence-backed technical comparison inside workspace/{{task_id}}/outputs/research_brief.md "
             "for capability '{cap_name}'. Compare 3 structured approaches across reliability, maintainability, "
-            "observability, and verification criteria without inventing unverified benchmark numbers."
+            "observability, and verification criteria without inventing unverified benchmark numbers.\n"
+            + _EXECUTION_BUDGET_RULE
         ),
     },
     "service": {
@@ -54,7 +63,8 @@ _DEPT_STAGE_SPECS: dict[str, dict[str, Any]] = {
             "[Learning Practice - {cap_id} ({stage})]\n"
             "Produce a client-ready structured operational report inside workspace/{{task_id}}/outputs/service_report.md "
             "for capability '{cap_name}'. Include executive summary, structured KPI table, edge-case notes, "
-            "and explicit verification checklist."
+            "and explicit verification checklist.\n"
+            + _EXECUTION_BUDGET_RULE
         ),
     },
     "it": {
@@ -67,7 +77,8 @@ _DEPT_STAGE_SPECS: dict[str, dict[str, Any]] = {
             "[Learning Practice - {cap_id} ({stage})]\n"
             "Design and document a production-clean Python solution plus pytest test cases inside "
             "workspace/{{task_id}}/outputs/solution.md addressing capability '{cap_name}'. "
-            "Include strict type hints, explicit exception handling, happy path and failure path tests."
+            "Include strict type hints, explicit exception handling, happy path and failure path tests.\n"
+            + _EXECUTION_BUDGET_RULE
         ),
     },
     "qa": {
@@ -80,7 +91,8 @@ _DEPT_STAGE_SPECS: dict[str, dict[str, Any]] = {
             "[Learning Practice - {cap_id} ({stage})]\n"
             "Author an independent QA verification checklist and mutation/edge-case test matrix inside "
             "workspace/{{task_id}}/outputs/qa_audit.md for capability '{cap_name}'. "
-            "Include explicit pass/fail thresholds, negative inputs, and SHA-256 integrity checks."
+            "Include explicit pass/fail thresholds, negative inputs, and SHA-256 integrity checks.\n"
+            + _EXECUTION_BUDGET_RULE
         ),
     },
     "process": {
@@ -93,7 +105,8 @@ _DEPT_STAGE_SPECS: dict[str, dict[str, Any]] = {
             "[Learning Practice - {cap_id} ({stage})]\n"
             "Analyze repeatable workflow patterns for capability '{cap_name}' and draft a 10-section "
             "reusable playbook blueprint inside workspace/{{task_id}}/outputs/skill_blueprint.md "
-            "covering Triggers, Anti-Triggers, Inputs, Outputs, Steps, Security, DoD, Evidence, and Error Recovery."
+            "covering Triggers, Anti-Triggers, Inputs, Outputs, Steps, Security, DoD, Evidence, and Error Recovery.\n"
+            + _EXECUTION_BUDGET_RULE
         ),
     },
     "resources": {
@@ -106,7 +119,8 @@ _DEPT_STAGE_SPECS: dict[str, dict[str, Any]] = {
             "[Learning Practice - {cap_id} ({stage})]\n"
             "Write a truthful quota and resource-control specification inside "
             "workspace/{{task_id}}/outputs/resource_audit.md for capability '{cap_name}'. "
-            "Detail concurrency limits, SHARED vs PROVEN_INDEPENDENT bucket rules, and null cost preservation."
+            "Detail concurrency limits, SHARED vs PROVEN_INDEPENDENT bucket rules, and null cost preservation.\n"
+            + _EXECUTION_BUDGET_RULE
         ),
     },
     "hr": {
@@ -118,7 +132,8 @@ _DEPT_STAGE_SPECS: dict[str, dict[str, Any]] = {
         "prompt_template": (
             "[Learning Practice - {cap_id} ({stage})]\n"
             "Evaluate multi-department readiness inside workspace/{{task_id}}/outputs/capability_gap_plan.md "
-            "for capability '{cap_name}'. Distinguish SKILL_GAP, TOOL_GAP, and MODEL_GAP and recommend safe remediation."
+            "for capability '{cap_name}'. Distinguish SKILL_GAP, TOOL_GAP, and MODEL_GAP and recommend safe remediation.\n"
+            + _EXECUTION_BUDGET_RULE
         ),
     },
     "vault": {
@@ -130,10 +145,347 @@ _DEPT_STAGE_SPECS: dict[str, dict[str, Any]] = {
         "prompt_template": (
             "[Learning Practice - {cap_id} ({stage})]\n"
             "Create a canonical reusable knowledge entry inside workspace/{{task_id}}/outputs/knowledge_note.md "
-            "for capability '{cap_name}' with clean metadata headers, verification status, and cross-agent reuse tips."
+            "for capability '{cap_name}' with clean metadata headers, verification status, and cross-agent reuse tips.\n"
+            + _EXECUTION_BUDGET_RULE
         ),
     },
 }
+
+_ACADEMIC_RESEARCH_RULE = (
+    "Deep-Search & Academic Grounding Rules:\n"
+    "- Cite the injected Knowledge Vault URLs/sources (and any peer-reviewed frameworks listed) verbatim.\n"
+    "- Never fabricate URLs, DOIs, or benchmark statistics; explicitly separate verified facts from assumptions.\n"
+    "- Reply directly in ONE turn (300-450 words, structured comparison table, max 1 concise code block <= 25 lines) "
+    "without calling search_web, read_file, or run_command so the turn finishes cleanly within 90 seconds; "
+    "the coordinator saves and hashes your deliverable into workspace/{{task_id}}/outputs/ automatically."
+)
+
+_ACADEMIC_RESEARCH_SPECS: dict[str, dict[str, Any]] = {
+    "reception": {
+        "outputs": ["workspace/{task_id}/outputs/academic_intake_framework.md"],
+        "criteria": [
+            "Reference ITIL 4 / academic triage criteria with verified source URLs.",
+            "Provide concrete Vietnamese+English clarification protocol and priority matrix.",
+        ],
+        "prompt_template": (
+            "[Academic Deep-Search - {cap_id} ({stage})]\n"
+            "Research ITIL 4 incident/request prioritization & impact-urgency triage matrices for '{cap_name}' and author an "
+            "operational intake playbook inside workspace/{{task_id}}/outputs/academic_intake_framework.md.\n"
+            + _ACADEMIC_RESEARCH_RULE
+        ),
+    },
+    "marketing": {
+        "outputs": ["workspace/{task_id}/outputs/academic_research_synthesis.md"],
+        "criteria": [
+            "Follow PRISMA 2020 structured evidence reporting with verified URLs.",
+            "Include structured comparison table and explicit gap/limitation notes.",
+        ],
+        "prompt_template": (
+            "[Academic Deep-Search - {cap_id} ({stage})]\n"
+            "Apply PRISMA 2020 evidence synthesis standards to research '{cap_name}' inside "
+            "workspace/{{task_id}}/outputs/academic_research_synthesis.md. Include query strategy, source appraisal table, "
+            "and actionable findings.\n"
+            + _ACADEMIC_RESEARCH_RULE
+        ),
+    },
+    "service": {
+        "outputs": ["workspace/{task_id}/outputs/academic_service_deliverable.md"],
+        "criteria": [
+            "Ground metrics in ISO/IEC 25012 data quality dimensions with verified citations.",
+            "Zero fabricated metrics; mark missing figures explicitly.",
+        ],
+        "prompt_template": (
+            "[Academic Deep-Search - {cap_id} ({stage})]\n"
+            "Author an executive client-handover methodology grounded in ISO/IEC 25012 data quality characteristics for "
+            "'{cap_name}' inside workspace/{{task_id}}/outputs/academic_service_deliverable.md.\n"
+            + _ACADEMIC_RESEARCH_RULE
+        ),
+    },
+    "it": {
+        "outputs": ["workspace/{task_id}/outputs/academic_it_architecture.md"],
+        "criteria": [
+            "Cite RFC 9457 / official Python/SQLite documentation accurately.",
+            "Include self-contained type-hinted Python 3.10+ reference implementation & edge-case pytest cases.",
+        ],
+        "prompt_template": (
+            "[Academic Deep-Search - {cap_id} ({stage})]\n"
+            "Synthesize RFC 9457 Problem Details & SQLite WAL concurrency standards for '{cap_name}' inside "
+            "workspace/{{task_id}}/outputs/academic_it_architecture.md with clean Python 3.10+ code and failure-path tests.\n"
+            + _ACADEMIC_RESEARCH_RULE
+        ),
+    },
+    "qa": {
+        "outputs": ["workspace/{task_id}/outputs/academic_qa_matrix.md"],
+        "criteria": [
+            "Cite NIST SP 800-218 SSDF / OWASP Top 10 controls accurately.",
+            "Include deterministic pass/fail criteria, negative inputs, and SHA-256 verification gates.",
+        ],
+        "prompt_template": (
+            "[Academic Deep-Search - {cap_id} ({stage})]\n"
+            "Build an independent verification & security test matrix citing NIST SP 800-218 SSDF and OWASP principles "
+            "for '{cap_name}' inside workspace/{{task_id}}/outputs/academic_qa_matrix.md.\n"
+            + _ACADEMIC_RESEARCH_RULE
+        ),
+    },
+    "process": {
+        "outputs": ["workspace/{task_id}/outputs/academic_process_playbook.md"],
+        "criteria": [
+            "Reference Google SRE blameless postmortem principles accurately.",
+            "Map all 10 SKILL_SPEC sections clearly without adding unapproved workflow complexity.",
+        ],
+        "prompt_template": (
+            "[Academic Deep-Search - {cap_id} ({stage})]\n"
+            "Synthesize Google SRE blameless postmortem & continuous improvement practices for '{cap_name}' inside "
+            "workspace/{{task_id}}/outputs/academic_process_playbook.md, including a 10-section SKILL.md blueprint.\n"
+            + _ACADEMIC_RESEARCH_RULE
+        ),
+    },
+    "resources": {
+        "outputs": ["workspace/{task_id}/outputs/academic_finops_policy.md"],
+        "criteria": [
+            "Cite FinOps Foundation framework capabilities accurately.",
+            "Preserve null/None provider cost semantics alongside SHARED quota bucket controls.",
+        ],
+        "prompt_template": (
+            "[Academic Deep-Search - {cap_id} ({stage})]\n"
+            "Research FinOps Foundation accountability & cloud/AI cost governance practices for '{cap_name}' inside "
+            "workspace/{{task_id}}/outputs/academic_finops_policy.md with explicit null telemetry rules.\n"
+            + _ACADEMIC_RESEARCH_RULE
+        ),
+    },
+    "hr": {
+        "outputs": ["workspace/{task_id}/outputs/academic_competency_model.md"],
+        "criteria": [
+            "Reference revised Bloom taxonomy / Dreyfus model with verified sources.",
+            "Separate SKILL_GAP, TOOL_GAP, and MODEL_GAP without violating static agent role limits.",
+        ],
+        "prompt_template": (
+            "[Academic Deep-Search - {cap_id} ({stage})]\n"
+            "Apply Bloom's revised taxonomy & Dreyfus skill acquisition stages to '{cap_name}' inside "
+            "workspace/{{task_id}}/outputs/academic_competency_model.md to structure 7-level agent readiness diagnostics.\n"
+            + _ACADEMIC_RESEARCH_RULE
+        ),
+    },
+    "vault": {
+        "outputs": ["workspace/{task_id}/outputs/academic_vault_standard.md"],
+        "criteria": [
+            "Reference FAIR Data Principles & W3C PROV provenance standards accurately.",
+            "Specify metadata tagging, scope boundaries, and secret redaction checks.",
+        ],
+        "prompt_template": (
+            "[Academic Deep-Search - {cap_id} ({stage})]\n"
+            "Synthesize FAIR Data Principles & W3C PROV lineage standards for '{cap_name}' inside "
+            "workspace/{{task_id}}/outputs/academic_vault_standard.md with concrete knowledge curation checklists.\n"
+            + _ACADEMIC_RESEARCH_RULE
+        ),
+    },
+}
+
+COLLABORATION_SCENARIOS: dict[str, dict[str, Any]] = {
+    "research_pipeline": {
+        "scenario_id": "research_pipeline",
+        "title": "[COLLAB] Reception -> Marketing -> Vault Academic Research Pipeline",
+        "department": "marketing",
+        "capability_id": "multi_domain_research_report",
+        "steps": [
+            {
+                "step_id": "step_01_intake",
+                "department": "reception",
+                "agent_id": "reception.intake_clerk",
+                "title": "Structure & Prioritize Academic Research Brief",
+                "depends_on": [],
+                "allowed_read_paths": [],
+                "expected_outputs": ["workspace/{task_id}/outputs/01_intake_brief.md"],
+                "acceptance_criteria": [
+                    "Classify research scope, key questions, and verification criteria cleanly.",
+                ],
+                "prompt": (
+                    "[Step 1 - Reception Intake] Reply directly in 250-350 words inside a single turn defining a "
+                    "structured academic research brief on reliable multi-agent tool use & telemetry governance. "
+                    "Include 3 research questions, ITIL 4 priority matrix, and explicit missing constraints. "
+                    "Do NOT call read_file or search_web."
+                ),
+            },
+            {
+                "step_id": "step_02_research",
+                "department": "marketing",
+                "agent_id": "marketing.data_analyst",
+                "title": "Synthesize Grounded PRISMA 2020 & RAG Evidence Comparison",
+                "depends_on": ["step_01_intake"],
+                "allowed_read_paths": ["workspace/{task_id}/outputs/01_intake_brief.md"],
+                "expected_outputs": ["workspace/{task_id}/outputs/02_prisma_research.md"],
+                "acceptance_criteria": [
+                    "Critique upstream intake brief and cite injected Vault sources without fabrication.",
+                ],
+                "prompt": (
+                    "[Step 2 - Marketing Research] Critique and build directly upon the upstream Reception intake excerpt "
+                    "provided in your handoff context. Output a 300-450 word PRISMA 2020 evidence synthesis table citing "
+                    "the injected Knowledge Vault URLs verbatim and separating verified facts from assumptions. "
+                    "Do NOT call read_file or search_web."
+                ),
+            },
+            {
+                "step_id": "step_03_vault",
+                "department": "vault",
+                "agent_id": "vault.knowledge_curator",
+                "title": "Normalize FAIR & W3C PROV Knowledge Card Handoff",
+                "depends_on": ["step_02_research"],
+                "allowed_read_paths": ["workspace/{task_id}/outputs/02_prisma_research.md"],
+                "expected_outputs": ["workspace/{task_id}/outputs/03_vault_knowledge_card.md"],
+                "acceptance_criteria": [
+                    "Apply FAIR & W3C PROV metadata headers and verify zero unredacted secrets.",
+                ],
+                "prompt": (
+                    "[Step 3 - Vault Knowledge Curation] Build directly upon the upstream Marketing synthesis excerpt in your "
+                    "handoff context and reply directly (250-400 words) with a FAIR/W3C PROV-O reusable knowledge card "
+                    "listing provenance, tags, verified source URLs, and redaction checks. Do NOT call read_file."
+                ),
+            },
+        ],
+    },
+    "engineering_delivery": {
+        "scenario_id": "engineering_delivery",
+        "title": "[COLLAB] IT -> QA -> Service Standards-Compliant Engineering Delivery",
+        "department": "service",
+        "capability_id": "cross_dept_multi_step_delivery",
+        "steps": [
+            {
+                "step_id": "step_01_it",
+                "department": "it",
+                "agent_id": "it.artifact_worker",
+                "title": "Design RFC 9457 Problem-Details Payload Spec & Code",
+                "depends_on": [],
+                "allowed_read_paths": [],
+                "expected_outputs": ["workspace/{task_id}/outputs/01_rfc9457_validator.md"],
+                "acceptance_criteria": [
+                    "Include typed Python 3.10+ model & boundary validation without guessing external libs.",
+                ],
+                "prompt": (
+                    "[Step 1 - IT Engineering] Reply directly in 300-400 words with a concise RFC 9457 Problem Details spec, "
+                    "one <= 25 line Python 3.10+ Pydantic v2 snippet, and 3 failure-path test cases. "
+                    "Do NOT call read_file, search_web, or run_command."
+                ),
+            },
+            {
+                "step_id": "step_02_qa",
+                "department": "qa",
+                "agent_id": "qa.security_auditor",
+                "title": "Audit Security & Boundary Cases Against NIST SSDF",
+                "depends_on": ["step_01_it"],
+                "allowed_read_paths": ["workspace/{task_id}/outputs/01_rfc9457_validator.md"],
+                "expected_outputs": ["workspace/{task_id}/outputs/02_security_qa_audit.md"],
+                "acceptance_criteria": [
+                    "Identify negative/injection edge cases and SHA-256 evidence checks.",
+                ],
+                "prompt": (
+                    "[Step 2 - Independent QA] Audit the upstream IT RFC 9457 spec excerpt in your handoff context. "
+                    "Reply directly in 280-400 words with a NIST SP 800-218 SSDF & OWASP Top 10 boundary/negative test matrix "
+                    "and explicit PASS/FAIL gates. Do NOT call read_file or search_web."
+                ),
+            },
+            {
+                "step_id": "step_03_service",
+                "department": "service",
+                "agent_id": "service.doc_intelligence",
+                "title": "Synthesize Executive Handover Brief (ISO 25012)",
+                "depends_on": ["step_02_qa"],
+                "allowed_read_paths": ["workspace/{task_id}/outputs/02_security_qa_audit.md"],
+                "expected_outputs": ["workspace/{task_id}/outputs/03_executive_handover.md"],
+                "acceptance_criteria": [
+                    "Executive summary reflects IT+QA outputs accurately with zero fabricated metrics.",
+                ],
+                "prompt": (
+                    "[Step 3 - Client Service Handover] Synthesize the upstream QA audit excerpt in your handoff context "
+                    "into a 250-380 word executive handover brief grounded in ISO/IEC 25012 data quality criteria with zero "
+                    "fabricated numbers. Do NOT call read_file."
+                ),
+            },
+        ],
+    },
+    "governance_optimization": {
+        "scenario_id": "governance_optimization",
+        "title": "[COLLAB] Resources -> HR -> Process FinOps & Skill Governance Optimization",
+        "department": "qa",
+        "capability_id": "complex_conflict_synthesis",
+        "steps": [
+            {
+                "step_id": "step_01_resources",
+                "department": "resources",
+                "agent_id": "resources.ledger_analyst",
+                "title": "Evaluate FinOps Quota & Provider Null-Cost Guardrails",
+                "depends_on": [],
+                "allowed_read_paths": [],
+                "expected_outputs": ["workspace/{task_id}/outputs/01_finops_quota_analysis.md"],
+                "acceptance_criteria": [
+                    "Preserve null costs strictly and model token/timeout budgets accurately.",
+                ],
+                "prompt": (
+                    "[Step 1 - Resources FinOps] Reply directly in 250-380 words analyzing AI-Village training budget "
+                    "trade-offs using the FinOps Inform-Optimize-Operate lifecycle while strictly keeping absent provider USD "
+                    "costs null. Do NOT call read_file or search_web."
+                ),
+            },
+            {
+                "step_id": "step_02_hr",
+                "department": "hr",
+                "agent_id": "hr.role_architect",
+                "title": "Map Competency Gaps & Remediation Ownership",
+                "depends_on": ["step_01_resources"],
+                "allowed_read_paths": ["workspace/{task_id}/outputs/01_finops_quota_analysis.md"],
+                "expected_outputs": ["workspace/{task_id}/outputs/02_competency_gap_matrix.md"],
+                "acceptance_criteria": [
+                    "Classify SKILL_GAP vs TOOL_GAP vs MODEL_GAP respecting static agent manifests.",
+                ],
+                "prompt": (
+                    "[Step 2 - HR Talent Calibration] Build directly upon the upstream Resources FinOps excerpt in your "
+                    "handoff context. Output a 280-400 word Bloom/Dreyfus competency matrix separating SKILL_GAP, TOOL_GAP, "
+                    "and MODEL_GAP without altering static manifests. Do NOT call read_file."
+                ),
+            },
+            {
+                "step_id": "step_03_process",
+                "department": "process",
+                "agent_id": "process.retrospective_coach",
+                "title": "Draft Blameless Process Playbook Resolving Speed vs Cost",
+                "depends_on": ["step_02_hr"],
+                "allowed_read_paths": ["workspace/{task_id}/outputs/02_competency_gap_matrix.md"],
+                "expected_outputs": ["workspace/{task_id}/outputs/03_process_skill_playbook.md"],
+                "acceptance_criteria": [
+                    "Reconcile FinOps budget + HR competency matrix into a 10-section SKILL.md blueprint.",
+                ],
+                "prompt": (
+                    "[Step 3 - Process Improvement] Synthesize the upstream HR matrix excerpt in your handoff context into a "
+                    "300-420 word Google SRE blameless retrospective & compact 10-section SKILL_SPEC outline balancing speed "
+                    "and quota discipline. Do NOT call read_file."
+                ),
+            },
+        ],
+    },
+}
+
+
+def get_collaboration_scenario(name: str) -> dict[str, Any]:
+    """Return a validated cross-department collaboration DAG template by scenario ID."""
+    key = (name or "").strip().lower()
+    if key not in COLLABORATION_SCENARIOS:
+        valid = ", ".join(sorted(COLLABORATION_SCENARIOS))
+        raise ValueError(f"Unknown collaboration scenario '{name}'. Expected one of: {valid}.")
+    return COLLABORATION_SCENARIOS[key]
+
+
+def list_collaboration_scenarios() -> list[dict[str, Any]]:
+    """Return concise metadata for all registered cross-department collaboration scenarios."""
+    return [
+        {
+            "scenario_id": v["scenario_id"],
+            "title": v["title"],
+            "department": v["department"],
+            "capability_id": v["capability_id"],
+            "departments": [s["department"] for s in v["steps"]],
+            "step_count": len(v["steps"]),
+        }
+        for v in COLLABORATION_SCENARIOS.values()
+    ]
 
 
 class AutonomousTaskGenerator:
@@ -158,10 +510,16 @@ class AutonomousTaskGenerator:
         max_tasks: int = 6,
         wave_number: int = 1,
         include_mastered: bool = False,
+        track: str = "standard",
         timestamp: datetime | None = None,
     ) -> list[LearningCampaignTaskRecord]:
         """Generate bounded, deduplicated tasks across priority non-mastered capabilities."""
         now = timestamp or utc_now()
+        clean_track = (
+            "academic_research"
+            if str(track or "").strip().lower() in {"academic", "academic_research"}
+            else "standard"
+        )
         existing_tasks = self._repo.list_campaign_tasks(campaign_id)
         existing_fps = {t.dedup_fingerprint for t in existing_tasks}
         next_seq = max((t.sequence_index for t in existing_tasks), default=-1) + 1
@@ -179,19 +537,33 @@ class AutonomousTaskGenerator:
         for cap in ordered:
             if len(generated) >= max_tasks:
                 break
-            stage = _choose_stage_for_capability(cap)
+            stage: CampaignStage = (
+                "RESEARCH" if clean_track == "academic_research" else _choose_stage_for_capability(cap)
+            )
             variant = (cap.practice_count // 2) + 1
-            fp = self._fingerprint(cap.capability_id, stage, f"v{variant}")
+            fp_variant = (
+                f"acq:{clean_track}:v{variant}"
+                if clean_track == "academic_research"
+                else f"v{variant}"
+            )
+            fp = self._fingerprint(cap.capability_id, stage, fp_variant)
             if fp in existing_fps:
-                fp = self._fingerprint(cap.capability_id, stage, f"w{wave_number}_s{next_seq}")
+                fallback_var = (
+                    f"acq:{clean_track}:w{wave_number}_s{next_seq}"
+                    if clean_track == "academic_research"
+                    else f"w{wave_number}_s{next_seq}"
+                )
+                fp = self._fingerprint(cap.capability_id, stage, fallback_var)
                 if fp in existing_fps:
                     continue
-            spec = _DEPT_STAGE_SPECS.get(cap.department, _DEPT_STAGE_SPECS["it"])
+            spec_table = _ACADEMIC_RESEARCH_SPECS if clean_track == "academic_research" else _DEPT_STAGE_SPECS
+            spec = spec_table.get(cap.department, spec_table["it"])
             prompt = str(spec["prompt_template"]).format(
                 cap_id=cap.capability_id,
                 cap_name=cap.name,
                 stage=stage,
             )
+            title_tag = "ACADEMIC RESEARCH" if clean_track == "academic_research" else stage
             generated.append(
                 LearningCampaignTaskRecord(
                     campaign_id=campaign_id,
@@ -201,7 +573,7 @@ class AutonomousTaskGenerator:
                     department=cap.department,
                     capability_id=cap.capability_id,
                     dedup_fingerprint=fp,
-                    title=f"[{cap.department.upper()}] {cap.name} ({stage})",
+                    title=f"[{cap.department.upper()}] {cap.name} ({title_tag})",
                     prompt=prompt,
                     expected_outputs=list(spec["outputs"]),
                     acceptance_criteria=list(spec["criteria"]),

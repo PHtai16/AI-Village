@@ -88,6 +88,38 @@ def _wait_campaign_completion(
         time.sleep(interval)
 
 
+def _wait_task_completion(
+    *,
+    api_url: str,
+    task_id: str,
+    poll_interval: float,
+) -> dict[str, Any]:
+    """Poll task status until multi-department collaboration task finishes."""
+    interval = max(0.05, float(poll_interval))
+    in_flight = {
+        "DRAFT",
+        "QUEUED",
+        "ASSIGNED",
+        "PLANNING",
+        "RUNNING",
+        "IN_PROGRESS",
+        "WAITING_APPROVAL",
+        "NEEDS_RECONCILIATION",
+    }
+    while True:
+        snap = _api_request(
+            api_url=api_url,
+            method="GET",
+            path=f"/api/v1/tasks/{task_id}",
+            timeout=30.0,
+        )
+        assert isinstance(snap, dict)
+        status = str(snap.get("status") or "")
+        if status not in in_flight:
+            return snap
+        time.sleep(interval)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the CLI parser for AI-Village Continuous Learning."""
     common = argparse.ArgumentParser(add_help=False)
@@ -135,6 +167,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--departments", default="", help="Comma-separated department IDs.")
     p_plan.add_argument("--max-tasks", type=int, default=6, help="Max tasks per wave.")
     p_plan.add_argument("--timeout", type=float, default=120.0, help="Per-step timeout seconds.")
+    p_plan.add_argument(
+        "--track",
+        choices=("standard", "academic_research"),
+        default="standard",
+        help="Training task track ('standard' or 'academic_research').",
+    )
 
     p_train = sub.add_parser(
         "train",
@@ -148,8 +186,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_train.add_argument("--max-tasks", type=int, default=6, help="Max tasks per wave (default: 6).")
     p_train.add_argument("--max-retries", type=int, default=1, help="Max retries per task.")
     p_train.add_argument("--max-failures", type=int, default=2, help="Auto-pause consecutive failures limit.")
+    p_train.add_argument("--max-failure-rate", type=float, default=0.6, help="Wave failure rate threshold (0.0 < r <= 1.0).")
     p_train.add_argument("--timeout", type=float, default=120.0, help="Per-step timeout seconds (max 120 for R1 roles).")
     p_train.add_argument("--max-tokens", type=int, default=None, help="Optional token budget ceiling per wave.")
+    p_train.add_argument(
+        "--track",
+        choices=("standard", "academic_research"),
+        default="standard",
+        help="Training task track ('standard' or 'academic_research').",
+    )
     p_train.add_argument("--no-wait", action="store_true", help="Return immediately after starting background execution.")
     p_train.add_argument("--sync", action="store_true", help="Run synchronously in a single HTTP call instead of polling.")
     p_train.add_argument("--poll-interval", type=float, default=5.0, help="Polling interval in seconds (default: 5.0).")
@@ -179,6 +224,40 @@ def build_parser() -> argparse.ArgumentParser:
     p_ext.add_argument("--min-occurrences", type=int, default=2, help="Minimum pattern recurrence.")
     p_ext.add_argument("--departments", default="", help="Optional single department filter.")
 
+    p_ing = sub.add_parser(
+        "ingest-doc",
+        parents=[common],
+        help="Ingest a curated academic reference into a department Knowledge Vault.",
+    )
+    p_ing.add_argument("--department", required=True, help="Target department ID.")
+    p_ing.add_argument("--title", required=True, help="Knowledge entry title.")
+    p_ing.add_argument(
+        "--category",
+        default="standard",
+        choices=("architecture", "standard", "playbook", "research_finding", "postmortem", "deliverable_summary"),
+        help="Knowledge category.",
+    )
+    p_ing.add_argument("--content", default="", help="Inline Markdown content.")
+    p_ing.add_argument("--file", default="", help="Optional path to UTF-8 Markdown file.")
+    p_ing.add_argument("--tags", default="academic", help="Comma-separated tags.")
+    p_ing.add_argument("--source-url", default="", help="Verified authoritative source URL(s), comma-separated.")
+
+    p_col = sub.add_parser(
+        "collaborate",
+        parents=[common],
+        help="Run a cross-department 3-step DAG collaboration scenario.",
+    )
+    p_col.add_argument(
+        "--scenario",
+        default="research_pipeline",
+        choices=("research_pipeline", "engineering_delivery", "governance_optimization"),
+        help="Built-in cross-department collaboration scenario.",
+    )
+    p_col.add_argument("--auto-meeting", action="store_true", help="Enable autonomous Master-supervised meeting if supported.")
+    p_col.add_argument("--no-wait", action="store_true", help="Return immediately after submitting collaboration DAG.")
+    p_col.add_argument("--sync", action="store_true", help="Execute synchronously in one HTTP call.")
+    p_col.add_argument("--poll-interval", type=float, default=5.0, help="Polling interval in seconds (default: 5.0).")
+
     return parser
 
 
@@ -203,6 +282,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 "target_departments": _parse_csv(args.departments),
                 "max_tasks_per_wave": args.max_tasks,
                 "step_timeout_seconds": args.timeout,
+                "track": args.track,
                 "auto_generate_wave": True,
             }
             out = _api_request(api_url=args.api_url, method="POST", path="/api/v1/learning/campaigns", payload=payload)
@@ -219,10 +299,12 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                         "title": args.title,
                         "goal": args.goal,
                         "target_departments": _parse_csv(args.departments),
+                        "track": args.track,
                         "limits": {
                             "max_tasks_per_wave": args.max_tasks,
                             "max_retries_per_task": args.max_retries,
                             "max_consecutive_failures": args.max_failures,
+                            "max_failure_rate": args.max_failure_rate,
                             "step_timeout_seconds": args.timeout,
                             "max_tokens_per_wave": args.max_tokens,
                         },
@@ -305,6 +387,50 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             )
             print(json.dumps(out, indent=2, ensure_ascii=False))
             return 0
+        if args.command == "ingest-doc":
+            body_text = args.content.strip()
+            if not body_text and args.file.strip():
+                body_text = Path(args.file.strip()).read_text(encoding="utf-8").strip()
+            if not body_text:
+                raise ValueError("Provide either --content or --file with non-empty Markdown.")
+            out = _api_request(
+                api_url=args.api_url,
+                method="POST",
+                path="/api/v1/learning/knowledge",
+                payload={
+                    "department": args.department.strip(),
+                    "title": args.title.strip(),
+                    "category": args.category,
+                    "content_markdown": body_text,
+                    "tags": _parse_csv(args.tags),
+                    "sources": _parse_csv(args.source_url),
+                },
+            )
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "collaborate":
+            mode = "sync" if args.sync else "background"
+            out = _api_request(
+                api_url=args.api_url,
+                method="POST",
+                path="/api/v1/learning/collaboration/run",
+                payload={
+                    "scenario": args.scenario,
+                    "auto_meeting": bool(args.auto_meeting),
+                    "execute_mode": mode,
+                },
+                timeout=600.0 if args.sync else 60.0,
+            )
+            assert isinstance(out, dict)
+            if not args.sync and not args.no_wait and out.get("task_id"):
+                task_snap = _wait_task_completion(
+                    api_url=args.api_url,
+                    task_id=str(out["task_id"]),
+                    poll_interval=args.poll_interval,
+                )
+                out = {**out, "task": task_snap, "status": task_snap.get("status")}
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            return 0
 
     # --direct mode executes cleanly in-process against the shared SQLite container.
     auth = _default_cli_auth()
@@ -327,7 +453,12 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 target_departments=depts,
                 limits=CampaignLimits(max_tasks_per_wave=args.max_tasks, step_timeout_seconds=args.timeout),
             )
-            gen = c.task_generator.generate_wave(campaign_id=camp.campaign_id, departments=depts, max_tasks=args.max_tasks)
+            gen = c.task_generator.generate_wave(
+                campaign_id=camp.campaign_id,
+                departments=depts,
+                max_tasks=args.max_tasks,
+                track=args.track,
+            )
             added = c.learning_campaigns.enqueue_tasks(camp.campaign_id, gen, auth_context=auth)
             print(
                 json.dumps(
@@ -353,11 +484,17 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                         max_tasks_per_wave=args.max_tasks,
                         max_retries_per_task=args.max_retries,
                         max_consecutive_failures=args.max_failures,
+                        max_failure_rate=args.max_failure_rate,
                         step_timeout_seconds=args.timeout,
                         max_tokens_per_wave=args.max_tokens,
                     ),
                 )
-                gen = c.task_generator.generate_wave(campaign_id=camp.campaign_id, departments=depts, max_tasks=args.max_tasks)
+                gen = c.task_generator.generate_wave(
+                    campaign_id=camp.campaign_id,
+                    departments=depts,
+                    max_tasks=args.max_tasks,
+                    track=args.track,
+                )
                 c.learning_campaigns.enqueue_tasks(camp.campaign_id, gen, auth_context=auth)
                 cid = camp.campaign_id
             done = c.learning_campaigns.run_wave(
@@ -406,6 +543,62 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 department=args.departments.strip() or None,
             )
             print(json.dumps({"created_count": len(created), "candidates": [p.model_dump(mode="json") for p in created]}, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "ingest-doc":
+            body_text = args.content.strip()
+            if not body_text and args.file.strip():
+                body_text = Path(args.file.strip()).read_text(encoding="utf-8").strip()
+            if not body_text:
+                raise ValueError("Provide either --content or --file with non-empty Markdown.")
+            entry = c.evidence_vault.record_knowledge(
+                auth_context=auth,
+                title=args.title.strip()[:200],
+                category=args.category,
+                content_markdown=body_text,
+                timestamp=datetime.now(timezone.utc),
+                access_scope="global",
+                department=args.department.strip(),
+                tags=_parse_csv(args.tags),
+                metadata={"sources": _parse_csv(args.source_url)} if _parse_csv(args.source_url) else {},
+                approval_status="APPROVED",
+            )
+            print(json.dumps({"created": True, "entry": entry.model_dump(mode="json")}, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "collaborate":
+            from core.learning.task_generator import get_collaboration_scenario
+            from core.runtime.pipeline import PipelineExecutionRequest, PipelineStepInput
+
+            tpl = get_collaboration_scenario(args.scenario)
+            steps = [
+                PipelineStepInput(
+                    step_id=str(item["step_id"]),
+                    title=str(item["title"]),
+                    description=str(item["prompt"]),
+                    depends_on=[str(d) for d in item.get("depends_on", [])],
+                    allowed_read_paths=[str(p) for p in item.get("allowed_read_paths", [])],
+                    expected_outputs=[str(o) for o in item["expected_outputs"]],
+                    allowed_write_paths=[str(o) for o in item["expected_outputs"]],
+                    acceptance_criteria=[str(cr) for cr in item["acceptance_criteria"]],
+                    proposed_agent_ids=[str(item["agent_id"])],
+                    timeout_seconds=120.0,
+                )
+                for item in tpl["steps"]
+            ]
+            res = c.coordinator.execute_pipeline(
+                PipelineExecutionRequest(
+                    prompt=tpl["title"],
+                    title=tpl["title"],
+                    steps=steps,
+                    auto_plan=False,
+                    orchestration_mode="team",
+                    auto_meeting=bool(args.auto_meeting),
+                    safe_retry=False,
+                    max_retries=0,
+                    timeout_seconds=120.0,
+                    auth_context=auth,
+                )
+            )
+            print(json.dumps({"task_id": res.task_id, "status": res.task_status, "qa_status": res.qa_status}, indent=2, ensure_ascii=False))
             return 0
     finally:
         shutdown_application(c)
