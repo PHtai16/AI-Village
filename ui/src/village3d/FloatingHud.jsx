@@ -50,6 +50,7 @@ export function FloatingHud({
   const [cardHidden, setCardHidden] = useState(false);
   const [cardCollapsed, setCardCollapsed] = useState(false);
   const prevStatusRef = useRef('');
+  const promptRef = useRef(null);
 
   const activeTask =
     tasks.find((t) => ['RUNNING', 'ASSIGNED', 'QUEUED', 'WAITING_APPROVAL'].includes(t.status)) ||
@@ -66,6 +67,13 @@ export function FloatingHud({
     const timer = setTimeout(() => setToastMessage(''), 4800);
     return () => clearTimeout(timer);
   }, [toastMessage]);
+
+  useEffect(() => {
+    const el = promptRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [prompt]);
 
   useEffect(() => {
     if (!focusTask) {
@@ -324,13 +332,20 @@ export function FloatingHud({
 
         <div className="v25-glass v25-prompt-dock">
           <form className="v25-prompt-form" onSubmit={handleQuickSubmit}>
-            <input
-              type="text"
+            <textarea
+              ref={promptRef}
+              rows={1}
               aria-label="Giao việc nhanh cho AI Village"
               className="v25-prompt-input"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Hỏi nhanh hoặc giao việc cho AI Village... Master tự xử lý & trả lời ngay tại đây"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.nativeEvent?.keyCode !== 229) {
+                  e.preventDefault();
+                  handleQuickSubmit(e);
+                }
+              }}
+              placeholder="Hỏi nhanh hoặc giao việc cho AI Village... (Shift+Enter xuống dòng, Enter để gửi)"
             />
             <select
               aria-label="Chế độ thực thi nhanh"

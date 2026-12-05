@@ -733,6 +733,20 @@ def test_full_bleed_25d_default_route_desktop_and_mobile_layout(tmp_path: Path) 
             assert page.locator(".mc-topbar").count() == 0
             page.get_by_text("Nhân sự: 0 / 23").wait_for(timeout=10000)
 
+            prompt_box = page.get_by_label("Giao việc nhanh cho AI Village")
+            assert prompt_box.evaluate("el => el.tagName") == "TEXTAREA"
+            h_single = prompt_box.evaluate("el => el.clientHeight")
+            prompt_box.click()
+            page.keyboard.type("Dong 1")
+            page.keyboard.press("Shift+Enter")
+            page.keyboard.type("Dong 2")
+            page.keyboard.press("Shift+Enter")
+            page.keyboard.type("Dong 3")
+            assert prompt_box.input_value() == "Dong 1\nDong 2\nDong 3"
+            assert prompt_box.evaluate("el => el.clientHeight") > h_single
+            prompt_box.fill("")
+            assert prompt_box.evaluate("el => el.clientHeight") <= h_single + 2
+
             overflow_desktop = page.evaluate(
                 "() => document.documentElement.scrollWidth > window.innerWidth"
             )
