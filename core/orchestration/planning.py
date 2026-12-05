@@ -172,6 +172,8 @@ def build_master_planning_prompt(
         for rec in active_workers
         if rec.manifest.system_role == "worker" and rec.is_eligible_for_assignment()
     ]
+    inputs_prefix = f"workspace/{brief.task_id}/inputs/"
+    outputs_prefix = f"workspace/{brief.task_id}/outputs/"
     schema_hint = {
         "status": "VALIDATED",
         "goal_summary": "concise summary of objective",
@@ -187,10 +189,10 @@ def build_master_planning_prompt(
                 "required_capabilities": ["workspace_artifact_authoring"],
                 "input_formats": ["text"],
                 "output_formats": ["workspace_file_artifact"],
-                "expected_inputs": ["workspace/task/input.txt"],
-                "expected_outputs": ["workspace/task/output.txt"],
-                "allowed_read_paths": ["workspace/task/input.txt"],
-                "allowed_write_paths": ["workspace/task/output.txt"],
+                "expected_inputs": [f"{inputs_prefix}input.txt"],
+                "expected_outputs": [f"{outputs_prefix}output.txt"],
+                "allowed_read_paths": [f"{inputs_prefix}input.txt"],
+                "allowed_write_paths": [f"{outputs_prefix}output.txt"],
                 "required_tools": [],
                 "acceptance_criteria": ["Output file matches expected format"],
                 "proposed_agent_ids": [],
@@ -214,6 +216,8 @@ def build_master_planning_prompt(
         "- Do NOT start execution, invoke shell tools, or modify files.\n"
         "- Do NOT mark any step or task COMPLETED or fabricate runtime/QA evidence.\n"
         "- Use ONLY workspace-relative read/write paths without '..' or protected system directories.\n"
+        f"- EVERY expected_outputs and allowed_write_paths entry MUST be directly inside '{outputs_prefix}' "
+        "(for example outputs/report.md; NEVER use work/, temp/, or other folders outside outputs/).\n"
         "- Group independent steps with empty depends_on into parallel waves when multi-department.\n"
         "- Leave missing_information as [] unless a genuine blocking ambiguity exists.\n"
         "  When blocked, populate items like: {\"missing_field\": \"target\", \"question\": \"...\", \"reason\": \"...\", \"blocking\": true}.\n"
@@ -222,6 +226,89 @@ def build_master_planning_prompt(
         f"Active Eligible Worker Directory:\n{json.dumps(safe_workers, indent=2)}\n\n"
         f"Structured Task Brief:\n{brief.model_dump_json(indent=2)}"
     )
+
+
+def _normalize_output_relpath(raw_path: str, task_id: str) -> str:
+    """Normalize an already-validated safe write path into ``workspace/<task_id>/outputs/``."""
+    expanded = raw_path.replace("{task_id}", task_id).strip().lstrip("./").replace("\\", "/")
+    outputs_prefix = f"workspace/{task_id}/outputs/"
+    if expanded.startswith(outputs_prefix) and len(expanded) > len(outputs_prefix):
+        return expanded
+    task_prefix = f"workspace/{task_id}/"
+    if expanded.startswith(task_prefix):
+        remainder = expanded[len(task_prefix) :].lstrip("/")
+        for sub in ("work/", "temp/", "draft/", "drafts/", "artifacts/", "output/"):
+            if remainder.startswith(sub):
+                remainder = remainder[len(sub) :]
+                break
+        return f"{outputs_prefix}{remainder or 'result.md'}"
+    leaf = Path(expanded).name or "result.md"
+    return f"{outputs_prefix}{leaf}"
+
+
+def _normalize_engine_steps_to_outputs(
+    steps: list[PlanStepSpec],
+    task_id: str,
+) -> list[PlanStepSpec]:
+    """Clamp engine-planned write targets to manifest ``fs_write`` bounds and remap read refs."""
+    remap: dict[str, str] = {}
+    pass1: list[PlanStepSpec] = []
+    for step in steps:
+        new_exp_out: list[str] = []
+        for raw in step.expected_outputs:
+            norm = _normalize_output_relpath(raw, task_id)
+            remap[raw] = norm
+            remap[raw.replace("{task_id}", task_id).strip().lstrip("./").replace("\\", "/")] = norm
+            if norm not in new_exp_out:
+                new_exp_out.append(norm)
+
+        new_write_paths: list[str] = []
+        for raw in step.allowed_write_paths:
+            norm = _normalize_output_relpath(raw, task_id)
+            remap[raw] = norm
+            remap[raw.replace("{task_id}", task_id).strip().lstrip("./").replace("\\", "/")] = norm
+            if norm not in new_write_paths:
+                new_write_paths.append(norm)
+
+        if not new_write_paths:
+            new_write_paths = list(new_exp_out)
+
+        pass1.append(
+            step.model_copy(
+                update={
+                    "expected_outputs": new_exp_out,
+                    "allowed_write_paths": new_write_paths,
+                }
+            )
+        )
+
+    inputs_prefix = f"workspace/{task_id}/inputs/"
+    outputs_prefix = f"workspace/{task_id}/outputs/"
+    normalized_steps: list[PlanStepSpec] = []
+    for step in pass1:
+        def _remap_read(raw_in: str) -> str:
+            if raw_in in remap:
+                return remap[raw_in]
+            expanded = raw_in.replace("{task_id}", task_id).strip().lstrip("./").replace("\\", "/")
+            if expanded in remap:
+                return remap[expanded]
+            if expanded.startswith(inputs_prefix) or expanded.startswith(outputs_prefix):
+                return expanded
+            if expanded.startswith(f"workspace/{task_id}/"):
+                return _normalize_output_relpath(expanded, task_id)
+            return expanded
+
+        new_exp_in = list(dict.fromkeys(_remap_read(p) for p in step.expected_inputs))
+        new_read_paths = list(dict.fromkeys(_remap_read(p) for p in step.allowed_read_paths))
+        normalized_steps.append(
+            step.model_copy(
+                update={
+                    "expected_inputs": new_exp_in,
+                    "allowed_read_paths": new_read_paths,
+                }
+            )
+        )
+    return normalized_steps
 
 
 def analyze_brief_completeness(
@@ -965,7 +1052,8 @@ class MasterPlanningService:
             )
 
         try:
-            converted_steps = [step.to_plan_step_spec() for step in parsed_payload.steps]
+            raw_converted_steps = [step.to_plan_step_spec() for step in parsed_payload.steps]
+            converted_steps = _normalize_engine_steps_to_outputs(raw_converted_steps, brief.task_id)
             enriched_brief = brief.model_copy(
                 update={"acceptance_criteria": parsed_payload.acceptance_criteria}
             )

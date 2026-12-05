@@ -496,6 +496,85 @@ def test_wave_parallel_auto_plan_auto_meeting_and_deliverable_bundle(tmp_path: P
         shutdown_application(container)
 
 
+def test_auto_plan_normalizes_non_outputs_work_paths_to_manifest_bounds(tmp_path: Path) -> None:
+    """Engine plans emitting workspace/{task_id}/work/... are safely normalized into outputs/ without WORKSPACE_VIOLATION."""
+    plan_json = json.dumps(
+        {
+            "status": "VALIDATED",
+            "goal_summary": "Evaluate rebuild feasibility across IT and QA",
+            "assumptions": [],
+            "missing_information": [],
+            "steps": [
+                {
+                    "step_id": "step_assess_it",
+                    "order": 0,
+                    "title": "Assess technical feasibility",
+                    "description": "Evaluate architecture and constraints.",
+                    "depends_on": [],
+                    "required_capabilities": ["backend_architecture"],
+                    "input_formats": ["text"],
+                    "output_formats": ["workspace_file_artifact"],
+                    "expected_inputs": [],
+                    "expected_outputs": ["workspace/{task_id}/work/technical_feasibility.md"],
+                    "allowed_read_paths": [],
+                    "allowed_write_paths": ["workspace/{task_id}/work/technical_feasibility.md"],
+                    "required_tools": [],
+                    "acceptance_criteria": ["Report generated"],
+                    "proposed_agent_ids": ["it.backend_architect"],
+                    "requires_human_approval": False,
+                },
+                {
+                    "step_id": "step_synthesize_doc",
+                    "order": 1,
+                    "title": "Synthesize Vietnamese answer",
+                    "description": "Combine findings into final report.",
+                    "depends_on": ["step_assess_it"],
+                    "required_capabilities": ["document_synthesis"],
+                    "input_formats": ["text"],
+                    "output_formats": ["workspace_file_artifact"],
+                    "expected_inputs": ["workspace/{task_id}/work/technical_feasibility.md"],
+                    "expected_outputs": ["workspace/{task_id}/outputs/final_answer.md"],
+                    "allowed_read_paths": ["workspace/{task_id}/work/technical_feasibility.md"],
+                    "allowed_write_paths": ["workspace/{task_id}/outputs/final_answer.md"],
+                    "required_tools": [],
+                    "acceptance_criteria": ["Final answer complete"],
+                    "proposed_agent_ids": ["service.doc_intelligence"],
+                    "requires_human_approval": False,
+                },
+            ],
+            "acceptance_criteria": ["All steps pass QA"],
+            "routing_proposal": {"engine_id": "antigravity", "provider_id": "antigravity", "routing_reason": "test"},
+        }
+    )
+
+    adapter = _WaveAndPlanTestAdapter(plan_json_text=plan_json)
+    reg = EngineRegistry()
+    reg.register_adapter(adapter, set_default_for_provider=True)
+    container = build_application_container(
+        _make_cfg(tmp_path, seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg),
+        now=_utc(),
+    )
+    try:
+        res = container.coordinator.execute_pipeline(
+            PipelineExecutionRequest(
+                prompt="Hỏi: nếu bây giờ giao cho bạn xây dựng lại văn phòng thì có làm được không?",
+                title="Feasibility Check",
+                auto_plan=True,
+                auth_context=_op_auth(),
+                timestamp=_utc(5),
+            )
+        )
+        assert res.task_status == "COMPLETED", f"Unexpected fail: {res.error_code} {res.error_message}"
+        assert res.qa_status == "VERIFIED_PASS"
+        plan = container.store.plans.get_active_plan_for_task(res.task_id)
+        assert plan is not None
+        assert plan.plan.steps[0].allowed_write_paths == [f"workspace/{res.task_id}/outputs/technical_feasibility.md"]
+        assert plan.plan.steps[1].allowed_read_paths == [f"workspace/{res.task_id}/outputs/technical_feasibility.md"]
+    finally:
+        shutdown_application(container)
+
+
 def test_wave_parallel_cancel_interrupt_terminates_active_handles(tmp_path: Path) -> None:
     """CANCEL interrupt terminates all concurrently running handles in a wave cleanly."""
     from core.runtime.contracts_app import RequestInterruptCommand
