@@ -90,6 +90,8 @@ def execute_campaign_task_via_coordinator(
             auto_plan=False,
             orchestration_mode="team",
             auto_meeting=False,
+            safe_retry=False,
+            max_retries=0,
             timeout_seconds=step_timeout,
             metadata=meta,
         )

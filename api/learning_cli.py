@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 from typing import Any, Sequence
 
 import httpx
@@ -65,8 +66,43 @@ def _api_request(
         return resp.json()
 
 
+def _wait_campaign_completion(
+    *,
+    api_url: str,
+    campaign_id: str,
+    poll_interval: float,
+) -> dict[str, Any]:
+    """Poll campaign status until background execution completes or pauses."""
+    interval = max(0.05, float(poll_interval))
+    while True:
+        snap = _api_request(
+            api_url=api_url,
+            method="GET",
+            path=f"/api/v1/learning/campaigns/{campaign_id}",
+            timeout=30.0,
+        )
+        assert isinstance(snap, dict)
+        status = str((snap.get("campaign") or {}).get("status") or "")
+        if status not in {"QUEUED", "RUNNING"}:
+            return snap
+        time.sleep(interval)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the CLI parser for AI-Village Continuous Learning."""
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--api-url",
+        default=argparse.SUPPRESS,
+        help="Running Mission Control API URL (default: http://127.0.0.1:8000).",
+    )
+    common.add_argument(
+        "--direct",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Operate directly on SQLite container instead of HTTP API.",
+    )
+
     parser = argparse.ArgumentParser(
         prog="python -m api.learning_cli",
         description="Run Continuous Learning capability assessments, training campaigns, and skill extraction.",
@@ -83,16 +119,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("assess", help="Run full capability assessment across departments, tools, and skills.")
+    sub.add_parser(
+        "assess",
+        parents=[common],
+        help="Run full capability assessment across departments, tools, and skills.",
+    )
 
-    p_plan = sub.add_parser("plan", help="Create a bounded campaign and generate a training wave without executing.")
+    p_plan = sub.add_parser(
+        "plan",
+        parents=[common],
+        help="Create a bounded campaign and generate a training wave without executing.",
+    )
     p_plan.add_argument("--title", default="AI-Village Training Wave", help="Campaign title.")
     p_plan.add_argument("--goal", default="Practice priority non-mastered capabilities across departments.", help="Campaign goal.")
     p_plan.add_argument("--departments", default="", help="Comma-separated department IDs.")
     p_plan.add_argument("--max-tasks", type=int, default=6, help="Max tasks per wave.")
     p_plan.add_argument("--timeout", type=float, default=120.0, help="Per-step timeout seconds.")
 
-    p_train = sub.add_parser("train", help="Create (or run existing) bounded learning campaign synchronously.")
+    p_train = sub.add_parser(
+        "train",
+        parents=[common],
+        help="Create (or run existing) bounded learning campaign.",
+    )
     p_train.add_argument("--campaign-id", default="", help="Optional existing campaign ID to execute.")
     p_train.add_argument("--title", default="Initial Village Training Wave", help="Campaign title.")
     p_train.add_argument("--goal", default="Train core departments on real tasks and capture reusable skills.", help="Goal.")
@@ -102,14 +150,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_train.add_argument("--max-failures", type=int, default=2, help="Auto-pause consecutive failures limit.")
     p_train.add_argument("--timeout", type=float, default=120.0, help="Per-step timeout seconds (max 120 for R1 roles).")
     p_train.add_argument("--max-tokens", type=int, default=None, help="Optional token budget ceiling per wave.")
+    p_train.add_argument("--no-wait", action="store_true", help="Return immediately after starting background execution.")
+    p_train.add_argument("--sync", action="store_true", help="Run synchronously in a single HTTP call instead of polling.")
+    p_train.add_argument("--poll-interval", type=float, default=5.0, help="Polling interval in seconds (default: 5.0).")
 
-    p_stat = sub.add_parser("status", help="Inspect current learning memory overview or one campaign.")
+    p_stat = sub.add_parser(
+        "status",
+        parents=[common],
+        help="Inspect current learning memory overview or one campaign.",
+    )
     p_stat.add_argument("--campaign-id", default="", help="Optional campaign ID for task-level breakdown.")
 
-    p_res = sub.add_parser("resume", help="Resume a PAUSED or WAITING_FOR_RESOURCES campaign from checkpoint.")
+    p_res = sub.add_parser(
+        "resume",
+        parents=[common],
+        help="Resume a PAUSED, NEEDS_REVIEW, or WAITING_FOR_RESOURCES campaign from checkpoint.",
+    )
     p_res.add_argument("campaign_id", help="Target campaign ID.")
+    p_res.add_argument("--no-wait", action="store_true", help="Return immediately after resuming background execution.")
+    p_res.add_argument("--sync", action="store_true", help="Resume synchronously in a single HTTP call instead of polling.")
+    p_res.add_argument("--poll-interval", type=float, default=5.0, help="Polling interval in seconds (default: 5.0).")
 
-    p_ext = sub.add_parser("extract-skills", help="Analyze accumulated patterns and extract Skill Candidates.")
+    p_ext = sub.add_parser(
+        "extract-skills",
+        parents=[common],
+        help="Analyze accumulated patterns and extract Skill Candidates.",
+    )
     p_ext.add_argument("--min-occurrences", type=int, default=2, help="Minimum pattern recurrence.")
     p_ext.add_argument("--departments", default="", help="Optional single department filter.")
 
@@ -165,13 +231,29 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 )
                 assert isinstance(created, dict)
                 cid = str(created["campaign"]["campaign_id"])
-            res = _api_request(
-                api_url=args.api_url,
-                method="POST",
-                path=f"/api/v1/learning/campaigns/{cid}/start",
-                payload={"execute_mode": "sync", "max_tasks": args.max_tasks},
-                timeout=max(300.0, args.max_tasks * (args.timeout + 45.0)),
-            )
+            if args.sync:
+                res = _api_request(
+                    api_url=args.api_url,
+                    method="POST",
+                    path=f"/api/v1/learning/campaigns/{cid}/start",
+                    payload={"execute_mode": "sync", "max_tasks": args.max_tasks},
+                    timeout=max(300.0, args.max_tasks * (args.timeout + 45.0)),
+                )
+            else:
+                res = _api_request(
+                    api_url=args.api_url,
+                    method="POST",
+                    path=f"/api/v1/learning/campaigns/{cid}/start",
+                    payload={"execute_mode": "background", "max_tasks": args.max_tasks},
+                    timeout=60.0,
+                )
+                if not args.no_wait:
+                    snap = _wait_campaign_completion(
+                        api_url=args.api_url,
+                        campaign_id=cid,
+                        poll_interval=args.poll_interval,
+                    )
+                    res = {"accepted": True, "execute_mode": "background", **snap}
             print(json.dumps(res, indent=2, ensure_ascii=False))
             return 0
         if args.command == "status":
@@ -186,13 +268,29 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(out, indent=2, ensure_ascii=False))
             return 0
         if args.command == "resume":
-            out = _api_request(
-                api_url=args.api_url,
-                method="POST",
-                path=f"/api/v1/learning/campaigns/{args.campaign_id}/resume",
-                payload={"execute_mode": "sync"},
-                timeout=600.0,
-            )
+            if args.sync:
+                out = _api_request(
+                    api_url=args.api_url,
+                    method="POST",
+                    path=f"/api/v1/learning/campaigns/{args.campaign_id}/resume",
+                    payload={"execute_mode": "sync"},
+                    timeout=600.0,
+                )
+            else:
+                out = _api_request(
+                    api_url=args.api_url,
+                    method="POST",
+                    path=f"/api/v1/learning/campaigns/{args.campaign_id}/resume",
+                    payload={"execute_mode": "background"},
+                    timeout=60.0,
+                )
+                if not args.no_wait:
+                    snap = _wait_campaign_completion(
+                        api_url=args.api_url,
+                        campaign_id=args.campaign_id,
+                        poll_interval=args.poll_interval,
+                    )
+                    out = {"accepted": True, "execute_mode": "background", **snap}
             print(json.dumps(out, indent=2, ensure_ascii=False))
             return 0
         if args.command == "extract-skills":

@@ -159,15 +159,33 @@ class ExperienceCaptureService:
         artifact_ids: list[str] = []
         if self._artifact_repo is not None:
             try:
-                artifact_ids = [a.artifact_id for a in self._artifact_repo.list_artifacts(task_id=task_id)]
-            except Exception:
+                try:
+                    artifacts = self._artifact_repo.list_artifacts(
+                        auth_context=auth_context,
+                        timestamp=now,
+                        task_id=task_id,
+                    )
+                except TypeError:
+                    artifacts = self._artifact_repo.list_artifacts(task_id=task_id)
+                artifact_ids = [a.artifact_id for a in artifacts]
+            except Exception as exc:
+                logger.debug("Artifact listing skipped during experience capture: %s", exc)
                 artifact_ids = []
 
         evidence_ids: list[str] = []
         if self._evidence_repo is not None:
             try:
-                evidence_ids = [e.evidence_id for e in self._evidence_repo.list_evidence(task_id=task_id)]
-            except Exception:
+                try:
+                    evidences = self._evidence_repo.list_evidence(
+                        auth_context=auth_context,
+                        timestamp=now,
+                        task_id=task_id,
+                    )
+                except TypeError:
+                    evidences = self._evidence_repo.list_evidence(task_id=task_id)
+                evidence_ids = [e.evidence_id for e in evidences]
+            except Exception as exc:
+                logger.debug("Evidence listing skipped during experience capture: %s", exc)
                 evidence_ids = []
 
         classification = _classify_outcome(

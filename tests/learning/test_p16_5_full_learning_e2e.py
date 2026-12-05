@@ -454,3 +454,193 @@ def test_learning_cli_direct_assess_plan_and_status(tmp_path: Path, monkeypatch:
     assert run_cli(["--direct", "status"]) == 0
     out_status = json.loads(capsys.readouterr().out)
     assert out_status["campaign_count"] == 1
+
+
+def test_experience_capture_handles_vault_signature_and_legacy_fallback(tmp_path: Path) -> None:
+    """Verify ExperienceCaptureService calls Vault list_artifacts/list_evidence with auth/timestamp and falls back on TypeError."""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from core.governance.models import TrustedAuthContext
+    from core.learning.capabilities import CapabilityRegistryService
+    from core.learning.experience import ExperienceCaptureService
+
+    now = datetime(2026, 12, 5, 13, 0, tzinfo=timezone.utc)
+    auth = TrustedAuthContext(
+        actor_id="operator.test",
+        actor_kind="human_operator",
+        auth_source="test_fixture",
+        authenticated=True,
+        allowed_actions=["*"],
+        allowed_tools=["*"],
+    )
+    c = build_application_container(_cfg(tmp_path), now=now)
+    try:
+        caps = CapabilityRegistryService(repo=c.store.learning)
+
+        class _VaultRepo:
+            def list_artifacts(self, *, auth_context: TrustedAuthContext, timestamp: datetime, task_id: str | None = None) -> list[Any]:
+                assert auth_context.actor_id == "operator.test"
+                assert timestamp == now
+                assert task_id == "task_vault_1"
+                return [SimpleNamespace(artifact_id="art_vault_99")]
+
+            def list_evidence(self, *, auth_context: TrustedAuthContext, timestamp: datetime, task_id: str | None = None) -> list[Any]:
+                return [SimpleNamespace(evidence_id="evd_vault_88")]
+
+        svc = ExperienceCaptureService(
+            repo=c.store.learning,
+            capability_registry=caps,
+            artifact_repo=_VaultRepo(),
+            evidence_repo=_VaultRepo(),
+        )
+        rec = svc.capture_from_task_outcome(
+            task_id="task_vault_1",
+            run_id="run_vault_1",
+            task_title="Vault artifact capture",
+            task_description="Test",
+            task_status="COMPLETED",
+            department="reception",
+            qa_status="VERIFIED_PASS",
+            auth_context=auth,
+            timestamp=now,
+        )
+        assert rec.artifact_ids == ["art_vault_99"]
+        assert rec.evidence_ids == ["evd_vault_88"]
+        assert rec.classification == "SUCCESSFUL"
+
+        class _LegacyRepo:
+            def list_artifacts(self, task_id: str | None = None) -> list[Any]:
+                return [SimpleNamespace(artifact_id="art_legacy_1")]
+
+            def list_evidence(self, task_id: str | None = None) -> list[Any]:
+                return [SimpleNamespace(evidence_id="evd_legacy_2")]
+
+        svc_legacy = ExperienceCaptureService(
+            repo=c.store.learning,
+            capability_registry=caps,
+            artifact_repo=_LegacyRepo(),
+            evidence_repo=_LegacyRepo(),
+        )
+        rec_legacy = svc_legacy.capture_from_task_outcome(
+            task_id="task_legacy_1",
+            run_id="run_legacy_1",
+            task_title="Legacy fallback capture",
+            task_description="Test",
+            task_status="COMPLETED",
+            department="it",
+            qa_status="VERIFIED_PASS",
+            auth_context=auth,
+            timestamp=now,
+        )
+        assert rec_legacy.artifact_ids == ["art_legacy_1"]
+        assert rec_legacy.evidence_ids == ["evd_legacy_2"]
+    finally:
+        shutdown_application(c)
+
+
+def test_execute_campaign_task_disables_coordinator_double_retries() -> None:
+    """Verify execute_campaign_task_via_coordinator sets safe_retry=False and max_retries=0."""
+    from types import SimpleNamespace
+    from api.routes_learning import execute_campaign_task_via_coordinator
+    from core.governance.models import TrustedAuthContext
+    from core.learning.models import CampaignLimits, LearningCampaignRecord, LearningCampaignTaskRecord
+
+    seen_requests: list[Any] = []
+
+    class _FakeCoordinator:
+        def execute_pipeline(self, req: Any) -> Any:
+            seen_requests.append(req)
+            return SimpleNamespace(
+                task_id="task_fake_1",
+                run_id="run_fake_1",
+                task_status="COMPLETED",
+                qa_status="VERIFIED_PASS",
+                retrospective_id=None,
+                error_code=None,
+                error_message=None,
+                artifact_ids=[],
+                total_tokens=10,
+            )
+
+    fake_container = SimpleNamespace(
+        coordinator=_FakeCoordinator(),
+        agent_registry=SimpleNamespace(get_agent=lambda _aid: None),
+        store=SimpleNamespace(learning=SimpleNamespace(list_experiences=lambda limit=25: [])),
+        experience_capture=SimpleNamespace(capture_from_task_outcome=lambda **kw: SimpleNamespace(experience_id="exp_fake_1", total_tokens=10)),
+    )
+    camp = LearningCampaignRecord(
+        campaign_id="cmp_fake_1",
+        title="No double retry",
+        goal="Verify single retry layer",
+        limits=CampaignLimits(max_retries_per_task=1, step_timeout_seconds=60.0),
+        created_by="operator.test",
+    )
+    task_item = LearningCampaignTaskRecord(
+        campaign_id="cmp_fake_1",
+        department="reception",
+        capability_id="reception_brief_triage",
+        dedup_fingerprint="fp_no_double_retry",
+        title="Test task",
+        prompt="Test prompt",
+        expected_outputs=["workspace/{task_id}/outputs/triage.md"],
+        acceptance_criteria=["Pass"],
+    )
+    auth = TrustedAuthContext(
+        actor_id="operator.test",
+        actor_kind="human_operator",
+        auth_source="test_fixture",
+        authenticated=True,
+        allowed_actions=["*"],
+        allowed_tools=["*"],
+    )
+    outcome = execute_campaign_task_via_coordinator(fake_container, camp, task_item, auth)
+    assert outcome.succeeded is True
+    assert len(seen_requests) == 1
+    assert seen_requests[0].safe_retry is False
+    assert seen_requests[0].max_retries == 0
+
+
+def test_learning_cli_flags_after_subcommand_and_background_polling(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify --api-url works after subcommand and train/resume poll background status."""
+    from api import learning_cli
+
+    calls: list[tuple[str, str, dict[str, Any] | None]] = []
+    poll_state = {"gets": 0}
+
+    def _fake_request(*, api_url: str, method: str, path: str, payload: dict[str, Any] | None = None, timeout: float = 180.0) -> Any:
+        assert api_url == "http://127.0.0.1:8123"
+        calls.append((method, path, payload))
+        if method == "POST" and path == "/api/v1/learning/campaigns":
+            return {"campaign": {"campaign_id": "cmp_poll_1", "status": "QUEUED"}}
+        if method == "POST" and path.endswith("/start"):
+            assert payload == {"execute_mode": "background", "max_tasks": 2}
+            return {"accepted": True, "execute_mode": "background", "campaign": {"campaign_id": "cmp_poll_1", "status": "QUEUED"}}
+        if method == "POST" and path.endswith("/resume"):
+            assert payload == {"execute_mode": "background"}
+            return {"accepted": True, "execute_mode": "background", "campaign": {"campaign_id": "cmp_poll_1", "status": "QUEUED"}}
+        if method == "GET" and path == "/api/v1/learning/campaigns/cmp_poll_1":
+            poll_state["gets"] += 1
+            st = "RUNNING" if poll_state["gets"] == 1 else "COMPLETED"
+            return {"campaign": {"campaign_id": "cmp_poll_1", "status": st}, "tasks": []}
+        return {"ok": True}
+
+    monkeypatch.setattr(learning_cli, "_api_request", _fake_request)
+    monkeypatch.setattr(learning_cli.time, "sleep", lambda _s: None)
+
+    assert run_cli(["assess", "--api-url", "http://127.0.0.1:8123"]) == 0
+    _ = capsys.readouterr()
+
+    assert run_cli(["train", "--api-url", "http://127.0.0.1:8123", "--max-tasks", "2", "--poll-interval", "0.1"]) == 0
+    out_train = json.loads(capsys.readouterr().out)
+    assert out_train["execute_mode"] == "background"
+    assert out_train["campaign"]["status"] == "COMPLETED"
+    assert poll_state["gets"] == 2
+
+    poll_state["gets"] = 0
+    assert run_cli(["resume", "cmp_poll_1", "--api-url", "http://127.0.0.1:8123", "--poll-interval", "0.1"]) == 0
+    out_resume = json.loads(capsys.readouterr().out)
+    assert out_resume["campaign"]["status"] == "COMPLETED"
+    assert poll_state["gets"] == 2
