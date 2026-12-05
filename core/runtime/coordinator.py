@@ -915,6 +915,59 @@ class ApplicationCoordinator:
         )
         return usage_out.entry.ledger_entry_id
 
+    @staticmethod
+    def _extract_denied_actions_count(eng: Any) -> int:
+        """Read headless denied-action count from EngineResult metadata or events."""
+        if eng is None:
+            return 0
+        meta = getattr(eng, "metadata", None)
+        count = 0
+        if isinstance(meta, dict):
+            raw_meta = meta.get("denied_actions_count")
+            if isinstance(raw_meta, int) and raw_meta > 0:
+                count = raw_meta
+        for ev in getattr(eng, "events", ()) or ():
+            payload = getattr(ev, "redacted_payload", None) or {}
+            raw = payload.get("denied_actions_count")
+            if isinstance(raw, int) and raw > count:
+                count = raw
+            elif (
+                getattr(ev, "event_type", "") == "tool_execution_observed"
+                and getattr(ev, "status", "") == "FAILED"
+                and "denied" in str(payload).lower()
+            ):
+                count += 1
+        return count
+
+    def _has_step_deliverable_content(self, *, task: Task, step: PlanStepSpec, outcome: Any) -> bool:
+        """Return True when step produced non-empty response text, structured output, or a disk file."""
+        if list(getattr(outcome, "output_artifact_ids", ()) or ()):
+            return True
+        eng = getattr(outcome, "engine_result", None)
+        if eng is not None:
+            if isinstance(eng.response_text, str) and eng.response_text.strip():
+                return True
+            if eng.structured_output is not None:
+                return True
+        task_base_dir = self._config.workspace_root / "workspace" / task.task_id
+        outputs_dir = task_base_dir / "outputs"
+        for out_rel in step.expected_outputs[:4]:
+            clean_rel = validate_safe_relative_path(
+                out_rel.replace("{task_id}", task.task_id),
+                "expected_outputs",
+            )
+            disk_candidate = self._config.workspace_root / clean_rel
+            candidates = (
+                disk_candidate,
+                outputs_dir / Path(clean_rel).name,
+                outputs_dir / clean_rel,
+                task_base_dir / clean_rel,
+                task_base_dir / Path(clean_rel).name,
+            )
+            if any(cand.is_file() and cand.stat().st_size > 0 for cand in candidates):
+                return True
+        return False
+
     def _archive_step_deliverables(
         self,
         *,
@@ -1119,7 +1172,9 @@ class ApplicationCoordinator:
         if len(step_order) < 2 and len(distinct_workers) < 2:
             return lease
 
-        collab_repo = getattr(self._meeting_coordinator, "_repo", None)
+        collab_repo = getattr(self._meeting_coordinator, "_collab", None) or getattr(
+            self._meeting_coordinator, "_repo", None
+        )
         if collab_repo is not None:
             existing_mtgs = collab_repo.list_meetings(task_id=task.task_id)
             if any(m.meeting.run_id == run.run_id for m in existing_mtgs):
@@ -1152,6 +1207,8 @@ class ApplicationCoordinator:
             assigned_task_ids=[task.task_id],
         )
 
+        opened_meeting_id: str | None = None
+        cur_ts: datetime | None = None
         try:
             eval_ts = self._next_ts()
             necessity = self._meeting_coordinator.evaluate_meeting_necessity(
@@ -1173,8 +1230,9 @@ class ApplicationCoordinator:
             if not necessity.meeting_required:
                 return lease
 
-            participants = (["core.master"] + [aid for aid in distinct_workers if aid != "core.master"])[:10]
+            participants = (["core.master"] + [aid for aid in distinct_workers if aid != "core.master"])[:24]
             participant_set = set(participants)
+            desired_max_turns = max(6, min(64, len(step_order) + 2))
             open_ts = self._next_ts(floor=eval_ts)
             opened = self._meeting_coordinator.open_meeting(
                 MeetingOpenRequest(
@@ -1184,16 +1242,21 @@ class ApplicationCoordinator:
                     team_proposal_id=team_proposal.proposal_id,
                     agenda=f"Đồng bộ và chốt kết quả liên phòng ban cho {task.title}",
                     participant_agent_ids=participants,
+                    involved_step_ids=list(step_order)[:64],
                     max_rounds=2,
+                    max_turns=desired_max_turns,
                     auth_context=master_auth,
                     timestamp=open_ts,
                     correlation_id=corr_id,
                 )
             )
-            meeting_id = opened.meeting.meeting_id
+            opened_meeting_id = opened.meeting.meeting_id
             cur_ts = open_ts
 
+            submitted_turns = 0
             for sid in step_order:
+                if submitted_turns >= desired_max_turns:
+                    break
                 producer = step_producers.get(sid)
                 if producer is None:
                     continue
@@ -1213,7 +1276,7 @@ class ApplicationCoordinator:
                 try:
                     self._meeting_coordinator.submit_turn(
                         MeetingTurnRequest(
-                            meeting_id=meeting_id,
+                            meeting_id=opened_meeting_id,
                             round_number=1,
                             speaker_id=worker_id,
                             turn_kind="PROPOSAL",
@@ -1224,6 +1287,7 @@ class ApplicationCoordinator:
                             correlation_id=corr_id,
                         )
                     )
+                    submitted_turns += 1
                 except Exception as turn_exc:
                     logger.debug(
                         "Stopping extra auto-meeting turns for task '%s' before Master decision: %s",
@@ -1231,29 +1295,33 @@ class ApplicationCoordinator:
                         turn_exc,
                     )
                     break
-
-            all_art_ids = [aid for aid, _ in produced_artifacts]
-            dec_ts = self._next_ts(floor=cur_ts)
-            self._meeting_coordinator.record_master_decision(
-                MasterDecisionRequest(
-                    meeting_id=meeting_id,
-                    task_id=task.task_id,
-                    run_id=run.run_id,
-                    chosen_option="Consolidate verified step deliverables for QA & Vault archival",
-                    decision_summary=(
-                        f"Merged {len(step_order)} step(s) across {len(distinct_workers)} agent(s); "
-                        f"ready for independent QA gate."
-                    ),
-                    user_visible_rationale="All planned wave outputs are traceable to real session artifacts.",
-                    evidence_references=all_art_ids or [f"run:{run.run_id}"],
-                    action_items=[f"Verify {len(all_art_ids)} artifact(s) in QA before delivery"],
-                    auth_context=master_auth,
-                    timestamp=dec_ts,
-                    correlation_id=corr_id,
-                )
-            )
         except Exception as exc:
-            logger.warning("Auto-review meeting skipped safely for task '%s': %s", task.task_id, exc)
+            logger.warning("Auto-review meeting turn collection warning for task '%s': %s", task.task_id, exc)
+
+        if opened_meeting_id is not None:
+            try:
+                all_art_ids = [aid for aid, _ in produced_artifacts]
+                dec_ts = self._next_ts(floor=cur_ts)
+                self._meeting_coordinator.record_master_decision(
+                    MasterDecisionRequest(
+                        meeting_id=opened_meeting_id,
+                        task_id=task.task_id,
+                        run_id=run.run_id,
+                        chosen_option="Consolidate verified step deliverables for QA & Vault archival",
+                        decision_summary=(
+                            f"Merged {len(step_order)} step(s) across {len(distinct_workers)} agent(s); "
+                            f"ready for independent QA gate."
+                        ),
+                        user_visible_rationale="All planned wave outputs are traceable to real session artifacts.",
+                        evidence_references=all_art_ids[:32] or [f"run:{run.run_id}"],
+                        action_items=[f"Verify {len(all_art_ids)} artifact(s) in QA before delivery"],
+                        auth_context=master_auth,
+                        timestamp=dec_ts,
+                        correlation_id=corr_id,
+                    )
+                )
+            except Exception as exc:
+                logger.warning("Auto-review meeting decision closure warning for task '%s': %s", task.task_id, exc)
 
         try:
             lease = self._scheduler.renew_lease_heartbeat(
@@ -1270,6 +1338,77 @@ class ApplicationCoordinator:
             logger.debug("Post-meeting lease heartbeat note for run '%s': %s", run.run_id, exc)
 
         return lease
+
+    def _close_open_meetings_for_run(
+        self,
+        *,
+        task_id: str,
+        run_id: str,
+        target_task_status: str,
+        corr_id: str,
+        timestamp: datetime,
+    ) -> None:
+        """Fail-safe closure for any OPEN / NEEDS_MASTER_DECISION meeting linked to a terminal run."""
+        if self._meeting_coordinator is None:
+            return
+        collab_repo = getattr(self._meeting_coordinator, "_collab", None) or getattr(
+            self._meeting_coordinator, "_repo", None
+        )
+        if collab_repo is None or not hasattr(collab_repo, "list_meetings"):
+            return
+        try:
+            open_meetings = [
+                sm.meeting
+                for sm in collab_repo.list_meetings(task_id=task_id)
+                if sm.meeting.run_id == run_id and sm.meeting.status in {"OPEN", "NEEDS_MASTER_DECISION"}
+            ]
+        except Exception as exc:
+            logger.debug("Listing open meetings failed during cleanup for run '%s': %s", run_id, exc)
+            return
+        if not open_meetings:
+            return
+
+        master_auth = TrustedAuthContext(
+            actor_id="core.master",
+            actor_kind="master_agent",
+            auth_source="application_boundary",
+            authenticated=True,
+            allowed_actions=["meeting.decide"],
+            assigned_task_ids=[task_id],
+        )
+        for mtg in open_meetings:
+            try:
+                self._meeting_coordinator.record_master_decision(
+                    MasterDecisionRequest(
+                        meeting_id=mtg.meeting_id,
+                        task_id=task_id,
+                        run_id=run_id,
+                        chosen_option=f"Close meeting on terminal task status '{target_task_status}'",
+                        decision_summary=f"Auto-closed open meeting after run '{run_id}' reached {target_task_status}.",
+                        user_visible_rationale="Runtime terminalization ensured no agent remains seated in an open meeting.",
+                        evidence_references=[f"run:{run_id}"],
+                        action_items=[],
+                        close_meeting=True,
+                        auth_context=master_auth,
+                        timestamp=self._next_ts(floor=timestamp),
+                        correlation_id=corr_id,
+                    )
+                )
+            except Exception as exc:
+                logger.warning("Fail-safe meeting close warning for meeting '%s': %s", mtg.meeting_id, exc)
+
+    def _resolve_task_intake_inbox(self, task_id: str, *, timestamp: datetime) -> None:
+        """Close open NEW_TASK_INTAKE inbox rows once a task reaches terminal state."""
+        if self._reception is None or not hasattr(self._reception, "resolve_task_inbox_items"):
+            return
+        try:
+            self._reception.resolve_task_inbox_items(
+                task_id,
+                item_kinds=("NEW_TASK_INTAKE",),
+                updated_at=timestamp,
+            )
+        except Exception as exc:
+            logger.debug("Resolving intake inbox items skipped for task '%s': %s", task_id, exc)
 
     def _finalize_and_cleanup(
         self,
@@ -1416,6 +1555,17 @@ class ApplicationCoordinator:
                     expected_run_version=stored_run.version,
                     target_task_status=target_task_status if target_task_status in {"FAILED", "BLOCKED"} else "FAILED",
                 )
+
+        # Close any lingering OPEN / NEEDS_MASTER_DECISION meetings and resolve intake inbox items
+        if target_task_status in TERMINAL_TASK_STATUSES:
+            self._close_open_meetings_for_run(
+                task_id=task_id,
+                run_id=run_id,
+                target_task_status=target_task_status,
+                corr_id=corr_id,
+                timestamp=ts,
+            )
+            self._resolve_task_intake_inbox(task_id, timestamp=ts)
 
         # Release budget reservations (non-succeeded or leftover remainder) & Scheduler lease
         if target_run_status != "SUCCEEDED":
@@ -1874,6 +2024,7 @@ class ApplicationCoordinator:
                     continue
 
                 attempt_map: dict[str, int] = {s.step_id: 0 for s in pending_wave}
+                retry_notes_by_step: dict[str, str] = {}
                 wave_queue = list(pending_wave)
 
                 while wave_queue and failure_code is None:
@@ -1962,6 +2113,9 @@ class ApplicationCoordinator:
                         step_extra = getattr(step_cfg, "additional_context", None) if step_cfg else None
                         if step_extra:
                             step_brief_parts.append(str(step_extra))
+                        retry_note = retry_notes_by_step.get(step_id)
+                        if retry_note:
+                            step_brief_parts.append(retry_note)
                         combined_step_context = "\n\n".join(part for part in step_brief_parts if part).strip()[:8000] or None
 
                         worker_req = WorkerExecutionRequest(
@@ -2186,46 +2340,80 @@ class ApplicationCoordinator:
                         except Exception as exc:
                             logger.debug("Lease heartbeat skipped after step '%s': %s", step_id, exc)
 
+                        suspicious_empty_code: str | None = None
+                        suspicious_empty_msg: str | None = None
+                        effective_max_retries = request.max_retries
                         if (
                             outcome.status == "CLOSED"
                             and outcome.engine_result
                             and outcome.engine_result.status == "SUCCEEDED"
                         ):
-                            art_ids = self._archive_step_deliverables(
+                            denied_actions = self._extract_denied_actions_count(outcome.engine_result)
+                            has_deliverable = self._has_step_deliverable_content(
                                 task=task,
-                                run=pending_run,
                                 step=plan_step,
-                                agent_id=agent_id,
                                 outcome=outcome,
-                                request=request,
-                                timestamp=self._next_ts(floor=usage_ts),
                             )
-                            for aid in art_ids:
-                                produced_artifacts.append((aid, agent_id))
-                            if outcome.engine_result.response_text:
-                                last_response_text = outcome.engine_result.response_text
-                            assert outcome.session_id is not None
-                            step_producers[step_id] = (agent_id, outcome.session_id, art_ids)
-                            completed_step_ids.add(step_id)
-                            step_summaries.append(
-                                PipelineStepSummary(
-                                    step_id=step_id,
+                            tok_out = (
+                                outcome.engine_result.telemetry.output_tokens
+                                if outcome.engine_result.telemetry is not None
+                                else None
+                            )
+                            suspicious_empty = (not has_deliverable) and (
+                                denied_actions > 0
+                                or outcome.engine_result.provider_id == "antigravity"
+                                or bool(outcome.engine_result.observed_tool_names)
+                                or (isinstance(tok_out, int) and tok_out > 0)
+                            )
+                            if not suspicious_empty:
+                                art_ids = self._archive_step_deliverables(
+                                    task=task,
+                                    run=pending_run,
+                                    step=plan_step,
                                     agent_id=agent_id,
-                                    session_id=outcome.session_id,
-                                    outcome_status=outcome.status,
-                                    artifact_ids=art_ids,
-                                    ledger_entry_id=ledger_id,
-                                    handoff_ids=acked_handoff_ids,
+                                    outcome=outcome,
+                                    request=request,
+                                    timestamp=self._next_ts(floor=usage_ts),
                                 )
+                                for aid in art_ids:
+                                    produced_artifacts.append((aid, agent_id))
+                                if outcome.engine_result.response_text:
+                                    last_response_text = outcome.engine_result.response_text
+                                assert outcome.session_id is not None
+                                step_producers[step_id] = (agent_id, outcome.session_id, art_ids)
+                                completed_step_ids.add(step_id)
+                                step_summaries.append(
+                                    PipelineStepSummary(
+                                        step_id=step_id,
+                                        agent_id=agent_id,
+                                        session_id=outcome.session_id,
+                                        outcome_status=outcome.status,
+                                        artifact_ids=art_ids,
+                                        ledger_entry_id=ledger_id,
+                                        handoff_ids=acked_handoff_ids,
+                                    )
+                                )
+                                continue
+                            suspicious_empty_code = (
+                                "PROVIDER_ACTION_DENIED" if denied_actions > 0 else "EMPTY_STEP_DELIVERABLE"
                             )
-                            continue
+                            suspicious_empty_msg = (
+                                f"Worker step '{step_id}' aborted with empty output after {denied_actions} denied tool/shell action(s)."
+                                if denied_actions > 0
+                                else f"Worker step '{step_id}' returned no deliverable text or disk artifact."
+                            )
+                            effective_max_retries = max(1, request.max_retries)
+                            retry_notes_by_step[step_id] = (
+                                "RETRY DIRECTIVE: Previous attempt aborted empty after calling a denied tool/shell command. "
+                                "Do NOT call ANY tools (no run_command, no shell, no edits). Output complete Vietnamese Markdown as plain text ONLY."
+                            )
 
-                        eng_err_code = outcome.error_code or (
+                        eng_err_code = suspicious_empty_code or outcome.error_code or (
                             outcome.engine_result.error.error_code
                             if outcome.engine_result and outcome.engine_result.error
                             else (f"ENGINE_{outcome.engine_result.status}" if outcome.engine_result else "ENGINE_FAILED")
                         )
-                        eng_err_msg = outcome.error_message or (
+                        eng_err_msg = suspicious_empty_msg or outcome.error_message or (
                             outcome.engine_result.error.message
                             if outcome.engine_result and outcome.engine_result.error
                             else f"Worker step '{step_id}' ended with '{outcome.status}'."
@@ -2234,7 +2422,7 @@ class ApplicationCoordinator:
                             error_code=eng_err_code,
                             message=eng_err_msg,
                             retry_count=attempt,
-                            max_retries=request.max_retries,
+                            max_retries=effective_max_retries,
                             safe_retry=step_safe_retry,
                         )
                         step_summaries.append(
@@ -2249,7 +2437,7 @@ class ApplicationCoordinator:
                                 safe_error_message=cls_res.safe_message,
                             )
                         )
-                        if cls_res.retryable and attempt < request.max_retries:
+                        if cls_res.retryable and attempt < effective_max_retries:
                             attempt_map[step_id] = attempt + 1
                             next_queue.append(plan_step)
                         else:
@@ -2280,6 +2468,15 @@ class ApplicationCoordinator:
             )
             or current_t.status == "CANCELLED"
         ):
+            if current_t.status == "CANCELLED":
+                self._resolve_task_intake_inbox(task.task_id, timestamp=self._next_ts())
+                self._close_open_meetings_for_run(
+                    task_id=task.task_id,
+                    run_id=pending_run.run_id,
+                    target_task_status="CANCELLED",
+                    corr_id=corr_id,
+                    timestamp=self._next_ts(),
+                )
             cleanups = self._cleanup.list_cleanups_for_task(
                 task.task_id,
                 auth_context=request.auth_context,
@@ -2972,6 +3169,16 @@ class ApplicationCoordinator:
         latest_r = self._runs.get_run(run_id) if run_id else None
         if latest_t is not None and latest_t.status == "CANCELLED" and (latest_r is None or latest_r.status == "CANCELLED"):
             cancel_confirmed = True
+        if latest_t is not None and latest_t.status == "CANCELLED":
+            self._resolve_task_intake_inbox(task_id, timestamp=self._next_ts(floor=ts))
+            if run_id is not None:
+                self._close_open_meetings_for_run(
+                    task_id=task_id,
+                    run_id=run_id,
+                    target_task_status="CANCELLED",
+                    corr_id=getattr(request, "correlation_id", None) or f"corr-cancel-{task_id}",
+                    timestamp=self._next_ts(floor=ts),
+                )
         cancel_msg = (
             "Cancellation confirmed, lease released, and post-terminal cleanup recorded."
             if cancel_confirmed

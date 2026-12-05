@@ -526,6 +526,14 @@ class AntigravityEngineAdapter(EngineAdapter):
         finally:
             proc_done.set()
         mapped_events = [self._map_stream_event(ev, connection_id) for ev in stream_res.events]
+        denied_actions_count = 0
+        for ev in stream_res.events:
+            payload = ev.redacted_payload or {}
+            raw_denied = payload.get("denied_actions_count")
+            if isinstance(raw_denied, int) and raw_denied > denied_actions_count:
+                denied_actions_count = raw_denied
+            elif ev.event_type == "tool_call_failed" and "denied" in str(payload).lower():
+                denied_actions_count += 1
         final_text = (stream_res.response_text or "").strip()
         if not final_text and stream_res.events:
             delta_chunks: list[str] = []
@@ -565,6 +573,7 @@ class AntigravityEngineAdapter(EngineAdapter):
             events=mapped_events,
             error=self._map_error(stream_res.error, connection_id),
             capability_evidence=capabilities.to_evidence_map(),
+            metadata={"denied_actions_count": denied_actions_count} if denied_actions_count else {},
         )
 
     def _execute_handshake(

@@ -498,12 +498,11 @@ export function deriveVillageWorldState({
     const turns = Array.isArray(m.turns) ? m.turns : [];
     if (turns.length > 0) {
       const highlightedTurn = turns[meetingPlaybackTick % turns.length];
-      if (highlightedTurn?.speaker_id && highlightedTurn?.content) {
-        highlightedSpeakerId = highlightedTurn.speaker_id;
-        meetingQuoteByAgent.set(
-          highlightedTurn.speaker_id,
-          `💬 ${String(highlightedTurn.content).slice(0, 34)}`
-        );
+      const speakerId = highlightedTurn?.speaker_id || highlightedTurn?.speaker_agent_id;
+      const turnText = highlightedTurn?.statement || highlightedTurn?.content || '';
+      if (speakerId && turnText) {
+        highlightedSpeakerId = speakerId;
+        meetingQuoteByAgent.set(speakerId, `💬 ${String(turnText).slice(0, 34)}`);
       }
     } else {
       const nonMaster = plist.filter((aid) => aid !== 'core.master');
@@ -578,7 +577,8 @@ export function deriveVillageWorldState({
     if (villageState === 'IN_MEETING') {
       const seatIndex = Array.from(meetingParticipantIds).indexOf(ag.agent_id);
       const seatAngle = (seatIndex / Math.max(1, meetingParticipantIds.size)) * Math.PI * 2;
-      anchor = [4.0 + Math.cos(seatAngle) * 1.55, 0, 0.2 + Math.sin(seatAngle) * 1.55];
+      const seatRadius = 1.55 + Math.max(0, meetingParticipantIds.size - 10) * 0.08;
+      anchor = [4.0 + Math.cos(seatAngle) * seatRadius, 0, 0.2 + Math.sin(seatAngle) * seatRadius];
       yaw = Math.atan2(4.0 - anchor[0], 0.2 - anchor[2]);
     } else if (visual.isMaster) {
       if (patrolStop?.targetPos) {

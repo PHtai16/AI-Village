@@ -273,9 +273,9 @@ class MeetingRecord(BaseModel):
     team_proposal_id: TeamProposalId
     agenda: str = Field(min_length=5, max_length=1000)
     chair_id: AgentId = "core.master"
-    participants: list[MeetingParticipant] = Field(min_length=2, max_length=16)
+    participants: list[MeetingParticipant] = Field(min_length=2, max_length=32)
     max_rounds: int = Field(default=3, ge=1, le=5)
-    max_turns: int = Field(default=6, ge=2, le=20)
+    max_turns: int = Field(default=6, ge=2, le=64)
     turns: list[MeetingTurnRecord] = Field(default_factory=list)
     decision_ids: list[DecisionId] = Field(default_factory=list)
     status: MeetingStatus = "OPEN"
@@ -464,13 +464,13 @@ class MeetingOpenRequest(BaseModel):
     plan_id: PlanId
     team_proposal_id: TeamProposalId
     agenda: str = Field(min_length=5, max_length=1000)
-    participant_agent_ids: list[AgentId] = Field(min_length=1, max_length=16)
-    involved_step_ids: list[StepId] = Field(default_factory=list, max_length=16)
+    participant_agent_ids: list[AgentId] = Field(min_length=1, max_length=32)
+    involved_step_ids: list[StepId] = Field(default_factory=list, max_length=64)
     actor_id: AgentId = "core.master"
     actor_kind: ActorTrustKind = "orchestrator"
     auth_context: TrustedAuthContext | None = None
     max_rounds: int = Field(default=3, ge=1, le=5)
-    max_turns: int = Field(default=6, ge=2, le=20)
+    max_turns: int = Field(default=6, ge=2, le=64)
     timestamp: datetime
     correlation_id: str | None = None
 

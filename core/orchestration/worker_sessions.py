@@ -1552,12 +1552,14 @@ class WorkerSessionLifecycleService:
             f"Task: {request.task_id} | Run: {stored.binding.run_id} | Session: {stored.session.session_id}\n"
             f"Step: {step.step_id}: {step.title}\n"
             f"Objective: {step.description}\n"
-            f"Target Output Files (write inside current working directory): {', '.join(rel_outputs)}\n"
+            f"Target Output Files (saved automatically by runtime): {', '.join(rel_outputs)}\n"
             f"Canonical Workspace Paths: {', '.join(step.expected_outputs)}\n"
             f"Acceptance Criteria: {'; '.join(step.acceptance_criteria)}\n"
-            f"Execution Directive: Write complete, concrete Markdown content in Vietnamese directly into "
-            f"{', '.join(rel_outputs) or ', '.join(step.expected_outputs)} inside the current working directory "
-            f"(never write a placeholder line), and also include the full authored Markdown content in your final response.\n"
+            f"Execution Directive: NEVER call run_command or any shell/terminal command "
+            f"(headless execution immediately denies shell commands and aborts with empty output). "
+            f"Return the COMPLETE, concrete Vietnamese Markdown report directly in your final plain-text response "
+            f"(never write a placeholder line). AI Village automatically writes and archives your response into "
+            f"{', '.join(rel_outputs) or ', '.join(step.expected_outputs)}.\n"
             f"Workspace Scope: {request.workspace_scope}"
         )
         context_parts: list[str] = [

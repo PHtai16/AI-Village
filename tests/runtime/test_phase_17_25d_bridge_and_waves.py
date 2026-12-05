@@ -832,7 +832,7 @@ def test_fast_conversational_qa_skips_engine_plan_and_populates_direct_answer(tm
                 timestamp=_utc(1),
             )
         )
-        assert res.task_status == "COMPLETED"
+        assert res.task_status == "COMPLETED", f"{res.error_code}: {res.error_message}"
         assert len(adapter.prompts_seen) == 1, (
             f"Expected 1 direct engine call without planning call, got {len(adapter.prompts_seen)}"
         )
@@ -1061,10 +1061,276 @@ def test_spatial_inspection_routing_output_recovery_and_multistep_direct_answer(
                 timestamp=_utc(2),
             )
         )
-        assert res.task_status == "COMPLETED"
+        assert res.task_status == "COMPLETED", f"{res.error_code}: {res.error_message}"
         bundle = TestClient(app).get(f"/api/v1/tasks/{res.task_id}/deliverables").json()
         assert "Completed step " not in (bundle["direct_answer"] or "")
         assert "Phòng Nghiên cứu" in (bundle["direct_answer"] or "")
         assert "Báo cáo QA độc lập" in (bundle["direct_answer"] or "")
+    finally:
+        shutdown_application(container)
+
+
+def test_auto_review_meeting_closes_cleanly_for_eight_plus_steps(tmp_path: Path) -> None:
+    """8+ step auto-review meetings exceed default max_turns=6 cleanly and close via MasterDecision."""
+    steps = []
+    step_agents = [
+        ("step_01", "it.frontend_engineer", "frontend_engineering"),
+        ("step_02", "it.backend_architect", "backend_architecture"),
+        ("step_03", "marketing.data_analyst", "data_analysis"),
+        ("step_04", "process.retrospective_coach", "process_optimization"),
+        ("step_05", "qa.security_auditor", "security_audit"),
+        ("step_06", "reception.intake_analyst", "intake_triage"),
+        ("step_07", "marketing.copywriter", "content_copywriting"),
+        ("step_08", "service.doc_intelligence", "document_synthesis"),
+    ]
+    for idx, (sid, aid, cap) in enumerate(step_agents):
+        steps.append(
+            {
+                "step_id": sid,
+                "order": idx,
+                "title": f"Audit phase {idx + 1}",
+                "description": f"Audit department for {aid}",
+                "depends_on": [] if idx < 7 else [s[0] for s in step_agents[:7]],
+                "required_capabilities": [cap],
+                "input_formats": ["text"],
+                "output_formats": ["workspace_file_artifact"],
+                "expected_inputs": [],
+                "expected_outputs": [f"workspace/{{task_id}}/outputs/{sid}.md"],
+                "allowed_read_paths": [],
+                "allowed_write_paths": [f"workspace/{{task_id}}/outputs/{sid}.md"],
+                "required_tools": [],
+                "acceptance_criteria": ["Detailed audit written"],
+                "proposed_agent_ids": [aid],
+                "requires_human_approval": False,
+            }
+        )
+    plan_json = json.dumps(
+        {
+            "status": "VALIDATED",
+            "goal_summary": "Audit all 8 specialist rooms and synthesize meeting outcome",
+            "assumptions": [],
+            "missing_information": [],
+            "steps": steps,
+            "acceptance_criteria": ["All 8 steps audited and closed in meeting"],
+            "routing_proposal": {"engine_id": "antigravity", "provider_id": "antigravity", "routing_reason": "test"},
+        }
+    )
+
+    reg = EngineRegistry()
+    reg.register_adapter(_WaveAndPlanTestAdapter(plan_json_text=plan_json), set_default_for_provider=True)
+    container = build_application_container(
+        _make_cfg(tmp_path, seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg),
+        now=_utc(),
+    )
+    try:
+        res = container.coordinator.execute_pipeline(
+            PipelineExecutionRequest(
+                prompt="Họp toàn bộ các phòng ban rà soát chất lượng",
+                title="8-step Auto Meeting Closure",
+                auto_plan=True,
+                auto_meeting=True,
+                auth_context=_op_auth(),
+                timestamp=_utc(2),
+            )
+        )
+        assert res.task_status == "COMPLETED", f"{res.error_code}: {res.error_message}"
+        mtgs = container.store.collaboration.list_meetings(task_id=res.task_id)
+        assert len(mtgs) == 1
+        mtg = mtgs[0].meeting
+        assert mtg.status == "CLOSED"
+        assert mtg.max_turns >= 10
+        assert len(mtg.turns) >= 8
+        assert len(mtg.decision_ids) >= 1
+    finally:
+        shutdown_application(container)
+
+
+def test_denied_empty_worker_output_retries_and_fails_closed(tmp_path: Path) -> None:
+    """Empty outputs after denied tool calls retry cleanly with plain-text directive and never fake VERIFIED_PASS."""
+    from core.runtime.contracts_app import GetQaResultQuery
+
+    single_step_plan = json.dumps(
+        {
+            "status": "VALIDATED",
+            "goal_summary": "Write concrete markdown deliverable without shell commands",
+            "assumptions": [],
+            "missing_information": [],
+            "steps": [
+                {
+                    "step_id": "step_audit",
+                    "order": 0,
+                    "title": "Author report",
+                    "description": "Write full markdown report",
+                    "depends_on": [],
+                    "required_capabilities": ["security_audit"],
+                    "input_formats": ["text"],
+                    "output_formats": ["workspace_file_artifact"],
+                    "expected_inputs": [],
+                    "expected_outputs": ["workspace/{task_id}/outputs/audit_report.md"],
+                    "allowed_read_paths": [],
+                    "allowed_write_paths": ["workspace/{task_id}/outputs/audit_report.md"],
+                    "required_tools": [],
+                    "acceptance_criteria": ["Real markdown written"],
+                    "proposed_agent_ids": ["qa.security_auditor"],
+                    "requires_human_approval": False,
+                }
+            ],
+            "acceptance_criteria": ["Deliverable authored cleanly"],
+            "routing_proposal": {"engine_id": "antigravity", "provider_id": "antigravity", "routing_reason": "test"},
+        }
+    )
+
+    class _AlwaysDeniedEmptyAdapter(_WaveAndPlanTestAdapter):
+        def __init__(self, *, recover_on_retry: bool) -> None:
+            super().__init__(plan_json_text=single_step_plan)
+            self.recover_on_retry = recover_on_retry
+            self.worker_calls = 0
+            self.worker_contexts: list[str] = []
+
+        def execute_cancellable(self, request: EngineRequest, **kwargs) -> EngineResult:
+            if request.metadata.get("stage") == "master_planning":
+                return super().execute_cancellable(request, **kwargs)
+            self.worker_calls += 1
+            self.worker_contexts.append(request.context or "")
+            res = super().execute_cancellable(request, **kwargs)
+            if self.recover_on_retry and self.worker_calls >= 2:
+                return res.model_copy(
+                    update={"response_text": "# Báo cáo kiểm tra thật\nKhông có lỗi bảo mật nghiêm trọng."}
+                )
+            return res.model_copy(
+                update={
+                    "response_text": "",
+                    "metadata": {"denied_actions_count": 1},
+                }
+            )
+
+    # Part 1: Exhausted retry fails closed (no fake placeholder, no VERIFIED_PASS)
+    fail_adapter = _AlwaysDeniedEmptyAdapter(recover_on_retry=False)
+    reg_fail = EngineRegistry()
+    reg_fail.register_adapter(fail_adapter, set_default_for_provider=True)
+    c_fail = build_application_container(
+        _make_cfg(tmp_path / "fail_case", seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg_fail),
+        now=_utc(),
+    )
+    try:
+        fail_res = c_fail.coordinator.execute_pipeline(
+            PipelineExecutionRequest(
+                prompt="Kiểm tra toàn bộ hệ thống và xuất báo cáo",
+                title="Empty Denied Fail-Closed Test",
+                auto_plan=True,
+                auto_meeting=False,
+                auth_context=_op_auth(),
+                timestamp=_utc(3),
+            )
+        )
+        assert fail_adapter.worker_calls >= 2
+        assert fail_res.task_status == "FAILED"
+        arts = c_fail.artifact_vault.list_artifacts(
+            auth_context=_op_auth(),
+            timestamp=_utc(4),
+            task_id=fail_res.task_id,
+        )
+        assert not any(a.verification_status == "VERIFIED_PASS" for a in arts)
+        qa_res = c_fail.read_service.get_qa_result(GetQaResultQuery(task_id=fail_res.task_id, auth_context=_op_auth()))
+        assert qa_res.overall_verdict != "VERIFIED_PASS"
+    finally:
+        shutdown_application(c_fail)
+
+    # Part 2: Attempt 1 denied-empty recovers cleanly via plain-text retry on attempt 2
+    rec_adapter = _AlwaysDeniedEmptyAdapter(recover_on_retry=True)
+    reg_rec = EngineRegistry()
+    reg_rec.register_adapter(rec_adapter, set_default_for_provider=True)
+    c_rec = build_application_container(
+        _make_cfg(tmp_path / "recover_case", seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg_rec),
+        now=_utc(),
+    )
+    try:
+        rec_res = c_rec.coordinator.execute_pipeline(
+            PipelineExecutionRequest(
+                prompt="Kiểm tra toàn bộ hệ thống và xuất báo cáo",
+                title="Empty Denied Retry Recovery Test",
+                auto_plan=True,
+                auto_meeting=False,
+                auth_context=_op_auth(),
+                timestamp=_utc(5),
+            )
+        )
+        assert rec_adapter.worker_calls == 2
+        assert "Do NOT call ANY tools" in rec_adapter.worker_contexts[1]
+        assert rec_res.task_status == "COMPLETED"
+        app = create_api_app(
+            c_rec,
+            auth_resolver=LocalPolicyAuthResolver(api_token=None, actor_id="operator.alice"),
+            owns_container=False,
+        )
+        bundle = TestClient(app).get(f"/api/v1/tasks/{rec_res.task_id}/deliverables").json()
+        assert "Báo cáo kiểm tra thật" in (bundle["direct_answer"] or "")
+        assert "Completed step " not in (bundle["direct_answer"] or "")
+    finally:
+        shutdown_application(c_rec)
+
+
+def test_terminal_tasks_auto_resolve_and_filter_intake_inbox(tmp_path: Path) -> None:
+    """Completed and cancelled tasks resolve NEW_TASK_INTAKE items and yield zero ghost inbox rows."""
+    from core.runtime.contracts_app import RequestInterruptCommand
+
+    reg = EngineRegistry()
+    reg.register_adapter(_WaveAndPlanTestAdapter(), set_default_for_provider=True)
+    container = build_application_container(
+        _make_cfg(tmp_path, seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg),
+        now=_utc(),
+    )
+    try:
+        # Task 1: Submit queued task then complete via coordinator pipeline
+        sub1 = container.command_service.submit_task(
+            SubmitTaskCommand(
+                prompt="Phân tích nhanh chất lượng hệ thống",
+                title="Complete Inbox Cleanup",
+                auth_context=_op_auth(),
+                timestamp=_utc(1),
+            )
+        )
+        res1 = container.coordinator.execute_pipeline(
+            PipelineExecutionRequest(
+                task_id=sub1.task_id,
+                prompt="Phân tích nhanh chất lượng hệ thống",
+                title="Complete Inbox Cleanup",
+                auto_plan=False,
+                auto_meeting=False,
+                auth_context=_op_auth(),
+                timestamp=_utc(2),
+            )
+        )
+        assert res1.task_status == "COMPLETED"
+        assert container.reception_service.list_action_inbox(task_id=sub1.task_id, include_closed=False) == []
+
+        # Task 2: Submit queued task then cancel via operator interrupt
+        sub2 = container.command_service.submit_task(
+            SubmitTaskCommand(
+                prompt="Nhiệm vụ bị hủy kiểm tra inbox",
+                title="Cancel Inbox Cleanup",
+                auth_context=_op_auth(),
+                timestamp=_utc(3),
+            )
+        )
+        intr = container.command_service.request_interrupt(
+            RequestInterruptCommand(
+                action="CANCEL",
+                task_id=sub2.task_id,
+                reason="Operator cancelled during test",
+                auth_context=_op_auth(),
+                timestamp=_utc(4),
+            )
+        )
+        assert intr.task_status == "CANCELLED"
+        assert container.reception_service.list_action_inbox(task_id=sub2.task_id, include_closed=False) == []
+
+        assert container.read_service.list_action_inbox(_op_auth()) == []
+        ov = container.read_service.get_mission_control_overview(_op_auth())
+        assert ov.action_inbox_count == 0
     finally:
         shutdown_application(container)

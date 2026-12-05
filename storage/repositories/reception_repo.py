@@ -863,6 +863,25 @@ class SQLiteReceptionRepository:
         """Read current persisted Task snapshot if present."""
         return self._store.tasks.get_task(task_id)
 
+    def resolve_action_inbox_items_for_task(
+        self,
+        task_id: str,
+        *,
+        item_kinds: tuple[str, ...] = ("NEW_TASK_INTAKE",),
+        updated_at: datetime,
+    ) -> int:
+        """Mark matching open/acknowledged ActionInboxItems for ``task_id`` as RESOLVED."""
+        if not item_kinds:
+            return 0
+        placeholders = ", ".join("?" for _ in item_kinds)
+        sql = (
+            f"UPDATE action_inbox_items SET status = 'RESOLVED', updated_at = ? "
+            f"WHERE task_id = ? AND status IN ('OPEN', 'ACKNOWLEDGED') AND item_kind IN ({placeholders});"
+        )
+        with self._store.transaction_scope() as conn:
+            cur = conn.execute(sql, (updated_at.isoformat(), task_id, *item_kinds))
+            return int(cur.rowcount or 0)
+
     def recover_intake_state(self) -> IntakeRecoverySnapshot:
         """Rehydrate persisted intake, conversation, inbox, and Task statuses without auto-starting."""
         with self._store.open_connection() as conn:

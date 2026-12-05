@@ -94,7 +94,7 @@ export function Village3DView({ routeParams }) {
     return () => {
       cancelled = true;
     };
-  }, [lastSequence]);
+  }, []);
 
   const latestQaTask = tasks.find((t) => ['COMPLETED', 'FAILED'].includes(t.status)) || null;
   useEffect(() => {

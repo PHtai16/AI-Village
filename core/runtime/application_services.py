@@ -867,8 +867,16 @@ class ApplicationReadService:
                     )
                 )
 
+        tasks = self._tasks.list_tasks()
+        task_status_by_id = {t.task_id: t.status for t in tasks}
+
         if hasattr(self._reception, "list_action_inbox"):
             for rec in self._reception.list_action_inbox(include_closed=False):
+                t_status = task_status_by_id.get(rec.task_id) if rec.task_id else None
+                if t_status in {"COMPLETED", "FAILED", "CANCELLED"}:
+                    continue
+                if rec.item_kind == "NEW_TASK_INTAKE" and t_status is not None and t_status != "QUEUED":
+                    continue
                 kind: Any = "CONFIG_ISSUE" if "connection" in rec.item_kind.lower() else "CLARIFICATION"
                 key = (kind, rec.inbox_item_id)
                 if key in seen:
@@ -891,7 +899,6 @@ class ApplicationReadService:
                     )
                 )
 
-        tasks = self._tasks.list_tasks()
         approval_task_ids = {i.task_id for i in items if i.task_id is not None}
         for t in tasks:
             if t.status in {"BLOCKED", "WAITING_INPUT"} and t.task_id not in approval_task_ids:

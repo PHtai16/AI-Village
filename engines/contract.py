@@ -345,6 +345,7 @@ class EngineResult(BaseModel):
     events: list[EngineEvent] = Field(default_factory=list)
     error: EngineError | None = None
     capability_evidence: dict[str, CapabilityStatus] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class EngineAdapter(ABC):

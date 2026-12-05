@@ -1767,6 +1767,43 @@ class ReceptionDepartmentService:
             ]
         return sorted(items, key=lambda item: (rank[item.priority], item.created_at))
 
+    def resolve_task_inbox_items(
+        self,
+        task_id: str,
+        *,
+        item_kinds: tuple[str, ...] = ("NEW_TASK_INTAKE",),
+        updated_at: datetime,
+    ) -> int:
+        """Mark matching open intake inbox entries as RESOLVED once a task is handled or terminal."""
+        if self._intake_repo is not None and hasattr(
+            self._intake_repo, "resolve_action_inbox_items_for_task"
+        ):
+            return int(
+                self._intake_repo.resolve_action_inbox_items_for_task(
+                    task_id,
+                    item_kinds=item_kinds,
+                    updated_at=updated_at,
+                )
+            )
+        if not item_kinds:
+            return 0
+        kind_set = set(item_kinds)
+        resolved_count = 0
+        with self._lock:
+            updated_list: list[ActionInboxItem] = []
+            for item in self._inbox:
+                if (
+                    item.task_id == task_id
+                    and item.status in {"OPEN", "ACKNOWLEDGED"}
+                    and item.item_kind in kind_set
+                ):
+                    updated_list.append(item.model_copy(update={"status": "RESOLVED", "updated_at": updated_at}))
+                    resolved_count += 1
+                else:
+                    updated_list.append(item)
+            self._inbox = updated_list
+        return resolved_count
+
 
 __all__ = [
     "ActionInboxItem",

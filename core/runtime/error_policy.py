@@ -250,7 +250,17 @@ def classify_runtime_error(
 
     is_transient = any(
         tok in upper_code or tok in lower_msg
-        for tok in ("NETWORK", "TRANSIENT", "PROVIDER_ERROR", "PROCESS_LAUNCH", "503", "502", "temporar")
+        for tok in (
+            "NETWORK",
+            "TRANSIENT",
+            "PROVIDER_ERROR",
+            "PROVIDER_ACTION_DENIED",
+            "EMPTY_STEP_DELIVERABLE",
+            "PROCESS_LAUNCH",
+            "503",
+            "502",
+            "temporar",
+        )
     )
     if is_transient:
         if not safe_retry:
