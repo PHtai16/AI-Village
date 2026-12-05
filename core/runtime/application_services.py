@@ -103,6 +103,7 @@ class ApplicationCommandService:
                     idempotency_scope=command.idempotency_scope,
                     correlation_id=command.correlation_id,
                     auto_plan=command.auto_plan,
+                    orchestration_mode=command.orchestration_mode,
                     auth_context=command.auth_context,
                     timestamp=command.timestamp,
                 )
@@ -1599,20 +1600,66 @@ class ApplicationReadService:
             task_id=task_id,
             timestamp=now_ts,
         )
-        items = [
-            DeliverableItemDTO(
-                artifact_id=a.artifact_id,
-                logical_key=a.logical_key,
-                relative_path=a.relative_path,
-                owner_agent_id=a.owner_agent_id,
-                verification_status=a.verification_status,
-                sha256=a.blob_sha256,
-                byte_size=a.size_bytes,
-                content_type=a.content_type,
-                download_url=f"/api/v1/artifacts/{a.artifact_id}/content",
+        items: list[DeliverableItemDTO] = []
+        for a in artifacts:
+            preview_text: str | None = None
+            rel_lower = (a.relative_path or "").lower()
+            ctype = (a.content_type or "").lower()
+            is_text_like = ctype.startswith(("text/", "application/json")) or rel_lower.endswith(
+                (".md", ".txt", ".json", ".csv", ".yaml", ".yml")
             )
-            for a in artifacts
-        ]
+            if (
+                is_text_like
+                and a.size_bytes <= 65536
+                and hasattr(self._artifact_vault, "read_verified_bytes")
+            ):
+                try:
+                    _, raw_bytes = self._artifact_vault.read_verified_bytes(
+                        a.artifact_id,
+                        auth_context=auth_context,
+                        timestamp=now_ts,
+                    )
+                    decoded = redact_secrets(raw_bytes.decode("utf-8", errors="replace").strip())
+                    if decoded:
+                        preview_text = decoded[:6000]
+                except Exception:
+                    preview_text = None
+
+            items.append(
+                DeliverableItemDTO(
+                    artifact_id=a.artifact_id,
+                    logical_key=a.logical_key,
+                    relative_path=a.relative_path,
+                    owner_agent_id=a.owner_agent_id,
+                    verification_status=a.verification_status,
+                    sha256=a.blob_sha256,
+                    byte_size=a.size_bytes,
+                    content_type=a.content_type,
+                    download_url=f"/api/v1/artifacts/{a.artifact_id}/download",
+                    text_preview=preview_text,
+                )
+            )
+
+        direct_answer: str | None = None
+        preferred_names = ("answer.md", "result.md", "final.md", "summary.md")
+        text_items = [it for it in items if it.text_preview]
+        if text_items:
+            preferred = next(
+                (
+                    it
+                    for it in reversed(text_items)
+                    if any(it.relative_path.lower().endswith(sfx) for sfx in preferred_names)
+                ),
+                None,
+            )
+            if preferred is not None and len(text_items) == 1:
+                direct_answer = preferred.text_preview
+            elif preferred is not None and preferred.relative_path.lower().endswith("answer.md"):
+                direct_answer = preferred.text_preview
+            elif len(text_items) == 1:
+                direct_answer = text_items[0].text_preview
+            else:
+                direct_answer = text_items[-1].text_preview
 
         qa_res = self.get_qa_result(GetQaResultQuery(task_id=task_id, auth_context=auth_context))
         decision_summary: str | None = None
@@ -1633,6 +1680,7 @@ class ApplicationReadService:
             task_title=redact_secrets(task.title),
             task_status=task.status,
             summary=delivery_summary,
+            direct_answer=direct_answer,
             meeting_decision_summary=decision_summary,
             qa_status=qa_res.overall_verdict,
             artifacts=items,

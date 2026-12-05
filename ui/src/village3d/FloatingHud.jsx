@@ -1,8 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { StatusBadge } from '../components/StateBanner.jsx';
 import { apiClient } from '../lib/apiClient.js';
 import { navigateTo } from '../lib/routes.js';
 import { VILLAGE_MC_OBJECTS } from './villageConfig.js';
+
+function getHumanProgressLabel(task, activeMeetingsCount) {
+  if (!task) return '';
+  const st = String(task.status || '').toUpperCase();
+  if (st === 'QUEUED') return '⏳ Master đang tiếp nhận yêu cầu...';
+  if (st === 'ASSIGNED') return '🧭 Master đã phân công nhân sự phụ trách...';
+  if (st === 'RUNNING') {
+    return activeMeetingsCount > 0
+      ? '🤝 Đội ngũ đang họp chốt phương án tại Phòng Kính...'
+      : '⚡ Đội ngũ đang phân tích và soạn câu trả lời...';
+  }
+  if (st === 'COMPLETED') return '✅ Đã hoàn thành và có câu trả lời';
+  if (st === 'FAILED') return '⚠️ Tác vụ gặp sự cố khi xử lý';
+  if (st === 'BLOCKED' || st === 'WAITING_APPROVAL') return '🚧 Đang chờ xử lý bổ sung';
+  return st;
+}
 
 export function FloatingHud({
   overview,
@@ -21,27 +37,59 @@ export function FloatingHud({
   refreshAll,
 }) {
   const [prompt, setPrompt] = useState('');
-  const [runMode, setRunMode] = useState('background');
+  const [orchestrationMode, setOrchestrationMode] = useState('auto');
   const [submitting, setSubmitting] = useState(false);
   const [submitNotice, setSubmitNotice] = useState('');
+  const [toastMessage, setToastMessage] = useState('');
   const [trackedTaskId, setTrackedTaskId] = useState('');
   const [deliverables, setDeliverables] = useState(null);
   const [interruptBusy, setInterruptBusy] = useState(false);
+  const [cardHidden, setCardHidden] = useState(false);
+  const [cardCollapsed, setCardCollapsed] = useState(false);
+  const prevStatusRef = useRef('');
 
   const activeTask =
-    tasks.find((t) => ['RUNNING', 'ASSIGNED', 'QUEUED', 'WAITING_APPROVAL', 'BLOCKED'].includes(t.status)) ||
+    tasks.find((t) => ['RUNNING', 'ASSIGNED', 'QUEUED', 'WAITING_APPROVAL'].includes(t.status)) ||
     null;
+  const latestCompleted = tasks.find((t) => t.status === 'COMPLETED') || null;
   const focusTask =
-    (trackedTaskId && tasks.find((t) => t.task_id === trackedTaskId)) || activeTask || tasks[0] || null;
+    (trackedTaskId && tasks.find((t) => t.task_id === trackedTaskId)) ||
+    activeTask ||
+    null;
+  const displayTask = focusTask || (!cardHidden && trackedTaskId ? latestCompleted : null);
+
+  useEffect(() => {
+    if (!toastMessage) return undefined;
+    const timer = setTimeout(() => setToastMessage(''), 4800);
+    return () => clearTimeout(timer);
+  }, [toastMessage]);
+
+  useEffect(() => {
+    if (!focusTask) {
+      prevStatusRef.current = '';
+      return;
+    }
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = focusTask.status;
+    if (prev && prev !== focusTask.status) {
+      if (focusTask.status === 'COMPLETED') {
+        setToastMessage('✨ Đã có câu trả lời từ AI Village!');
+        setCardHidden(false);
+        setCardCollapsed(false);
+      } else if (focusTask.status === 'FAILED') {
+        setToastMessage('⚠️ Tác vụ gặp sự cố. Bấm Xem để kiểm tra chi tiết.');
+      }
+    }
+  }, [focusTask?.task_id, focusTask?.status]);
 
   useEffect(() => {
     let cancelled = false;
-    if (!focusTask || !['COMPLETED', 'FAILED'].includes(focusTask.status)) {
+    if (!displayTask || !['COMPLETED', 'FAILED'].includes(displayTask.status)) {
       setDeliverables(null);
       return undefined;
     }
     apiClient
-      .getTaskDeliverables(focusTask.task_id)
+      .getTaskDeliverables(displayTask.task_id)
       .then((bundle) => {
         if (!cancelled) setDeliverables(bundle);
       })
@@ -51,7 +99,7 @@ export function FloatingHud({
     return () => {
       cancelled = true;
     };
-  }, [focusTask?.task_id, focusTask?.status]);
+  }, [displayTask?.task_id, displayTask?.status]);
 
   async function handleQuickSubmit(e) {
     e.preventDefault();
@@ -62,13 +110,17 @@ export function FloatingHud({
     try {
       const res = await apiClient.submitTask({
         prompt: trimmed,
-        execute_mode: runMode,
+        execute_mode: 'background',
         auto_plan: true,
+        orchestration_mode: orchestrationMode,
       });
       setPrompt('');
       if (res?.task_id) {
         setTrackedTaskId(res.task_id);
-        setSubmitNotice(`Đã giao cho Master (${res.task_id.slice(0, 12)})`);
+        setCardHidden(false);
+        setCardCollapsed(false);
+        setSubmitNotice(`Đã gửi tới Master (${res.task_id.slice(0, 10)})`);
+        setToastMessage('🧠 Master đã nhận yêu cầu và đang điều phối...');
       }
       await refreshAll?.();
     } catch (err) {
@@ -79,10 +131,10 @@ export function FloatingHud({
   }
 
   async function handleQuickInterrupt(action) {
-    if (!focusTask || interruptBusy) return;
+    if (!displayTask || interruptBusy) return;
     setInterruptBusy(true);
     try {
-      await apiClient.interruptTask(focusTask.task_id, {
+      await apiClient.interruptTask(displayTask.task_id, {
         action,
         reason: action === 'CANCEL' ? 'Operator cancelled from 2.5D HUD' : 'Operator requested hold from 2.5D HUD',
       });
@@ -94,10 +146,16 @@ export function FloatingHud({
     }
   }
 
-  const inboxCount = overview?.action_inbox_count ?? 0;
+  const pendingApprovals = overview?.pending_approvals_count ?? 0;
 
   return (
     <div className="v25-hud-layer">
+      {toastMessage ? (
+        <div className="v25-toast-banner" role="status" aria-live="polite">
+          {toastMessage}
+        </div>
+      ) : null}
+
       <div className="v25-hud-top-bar">
         {/* Top-Left Cluster: Brand, Truthful KPIs & Render Mode */}
         <section className="v25-glass v25-hud-top-left" aria-label="Thanh trạng thái Làng 3D">
@@ -114,7 +172,7 @@ export function FloatingHud({
             <span className="village-pill pill-baby">Đang chờ: {overview?.queued_tasks ?? 0}</span>
             <span className="village-pill pill-butter">Hoàn thành: {overview?.completed_tasks ?? 0}</span>
             <span className="village-pill pill-lavender">Họp: {activeMeetingsCount}</span>
-            <span className="village-pill pill-pink">Cần duyệt: {inboxCount}</span>
+            <span className="village-pill pill-pink">Cần duyệt: {pendingApprovals}</span>
           </div>
 
           <div className="v25-meta-row">
@@ -135,14 +193,14 @@ export function FloatingHud({
 
         {/* Top-Right Cluster: ContextDrawer Trigger, Urgent Approvals & Exit to 2D */}
         <section className="v25-glass v25-hud-top-right" aria-label="Điều hướng không gian 2.5D">
-          {inboxCount > 0 ? (
+          {pendingApprovals > 0 ? (
             <button
               type="button"
               className="btn btn-warning btn-sm"
               onClick={onOpenInboxDrawer}
               title="Mở ngay hộp chờ duyệt"
             >
-              Duyệt gấp ({inboxCount})
+              Duyệt gấp ({pendingApprovals})
             </button>
           ) : null}
 
@@ -175,57 +233,89 @@ export function FloatingHud({
         </section>
       </div>
 
-      {/* Bottom-Center Cluster: Live Task/Deliverable Strip + 1-Prompt Command Dock + Camera Presets */}
+      {/* Bottom-Center Cluster: Collapsible Antigravity Live Answer Card + 1-Prompt Command Dock */}
       <section className="v25-hud-bottom" aria-label="Điều khiển nhanh AI Village">
-        {focusTask ? (
-          <div className="v25-glass v25-live-strip">
-            <div className="v25-live-strip-info">
-              <StatusBadge status={focusTask.status} />
-              <strong className="v25-task-title" title={focusTask.title}>
-                {focusTask.title}
-              </strong>
-              {deliverables?.meeting_decision_summary ? (
-                <span className="v25-note-chip" title={deliverables.meeting_decision_summary}>
-                  Họp chốt: {deliverables.meeting_decision_summary.slice(0, 64)}
+        {displayTask && !cardHidden ? (
+          <div className="v25-glass v25-answer-card">
+            <div className="v25-answer-head">
+              <div className="v25-live-strip-info">
+                <StatusBadge status={displayTask.status} />
+                <strong className="v25-task-title" title={displayTask.title}>
+                  {displayTask.title}
+                </strong>
+                <span className="muted-text" style={{ fontSize: '0.78rem' }}>
+                  {getHumanProgressLabel(displayTask, activeMeetingsCount)}
                 </span>
-              ) : null}
-            </div>
+              </div>
 
-            <div className="v25-live-strip-actions">
-              {['RUNNING', 'ASSIGNED', 'QUEUED'].includes(focusTask.status) ? (
-                <>
+              <div className="v25-live-strip-actions">
+                {['RUNNING', 'ASSIGNED', 'QUEUED'].includes(displayTask.status) ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={interruptBusy}
+                      onClick={() => handleQuickInterrupt('PAUSE')}
+                    >
+                      Tạm dừng
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      disabled={interruptBusy}
+                      onClick={() => handleQuickInterrupt('CANCEL')}
+                    >
+                      Hủy
+                    </button>
+                  </>
+                ) : null}
+
+                {deliverables?.direct_answer ? (
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
-                    disabled={interruptBusy}
-                    onClick={() => handleQuickInterrupt('PAUSE')}
+                    onClick={() => setCardCollapsed((prev) => !prev)}
                   >
-                    Tạm dừng
+                    {cardCollapsed ? 'Mở rộng' : 'Thu gọn'}
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger btn-sm"
-                    disabled={interruptBusy}
-                    onClick={() => handleQuickInterrupt('CANCEL')}
-                  >
-                    Hủy
-                  </button>
-                </>
-              ) : null}
+                ) : null}
 
-              {deliverables?.artifacts?.slice(0, 3).map((art) => (
-                <a
-                  key={art.artifact_id}
-                  href={art.download_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="v25-deliverable-chip"
-                  title={`${art.relative_path} (${art.verification_status})`}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setCardHidden(true)}
+                  aria-label="Đóng thẻ kết quả"
                 >
-                  {art.relative_path.split('/').pop()}
-                </a>
-              ))}
+                  ✕
+                </button>
+              </div>
             </div>
+
+            {!cardCollapsed && deliverables?.direct_answer ? (
+              <div className="v25-answer-body">{deliverables.direct_answer}</div>
+            ) : null}
+
+            {!cardCollapsed && (deliverables?.artifacts?.length || deliverables?.meeting_decision_summary) ? (
+              <div className="v25-live-strip-actions">
+                {deliverables?.meeting_decision_summary ? (
+                  <span className="v25-note-chip" title={deliverables.meeting_decision_summary}>
+                    Họp chốt: {deliverables.meeting_decision_summary.slice(0, 64)}
+                  </span>
+                ) : null}
+                {deliverables?.artifacts?.slice(0, 3).map((art) => (
+                  <a
+                    key={art.artifact_id}
+                    href={art.download_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="v25-deliverable-chip"
+                    title={`${art.relative_path} (${art.verification_status})`}
+                  >
+                    {art.relative_path.split('/').pop()}
+                  </a>
+                ))}
+              </div>
+            ) : null}
           </div>
         ) : null}
 
@@ -237,16 +327,17 @@ export function FloatingHud({
               className="v25-prompt-input"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Giao việc cho AI Village... Master tự chia nhóm, họp và xuất kết quả"
+              placeholder="Hỏi nhanh hoặc giao việc cho AI Village... Master tự xử lý & trả lời ngay tại đây"
             />
             <select
               aria-label="Chế độ thực thi nhanh"
               className="v25-select-compact"
-              value={runMode}
-              onChange={(e) => setRunMode(e.target.value)}
+              value={orchestrationMode}
+              onChange={(e) => setOrchestrationMode(e.target.value)}
             >
-              <option value="background">Chạy nền</option>
-              <option value="sync">Chờ kết quả</option>
+              <option value="auto">⚡ Tự động</option>
+              <option value="fast">💬 Hỏi nhanh</option>
+              <option value="team">🏢 Họp nhóm</option>
             </select>
             <button type="submit" className="btn btn-primary btn-sm" disabled={submitting || !prompt.trim()}>
               {submitting ? 'Đang gửi...' : 'Giao việc'}
@@ -269,6 +360,19 @@ export function FloatingHud({
             <button type="button" className="v25-preset-btn" onClick={() => onFocusPreset('servers')}>
               Hạ tầng
             </button>
+            {latestCompleted && (!displayTask || cardHidden) ? (
+              <button
+                type="button"
+                className="v25-preset-btn"
+                onClick={() => {
+                  setTrackedTaskId(latestCompleted.task_id);
+                  setCardHidden(false);
+                  setCardCollapsed(false);
+                }}
+              >
+                💬 Xem trả lời gần nhất
+              </button>
+            ) : null}
             {submitNotice ? <span className="v25-submit-notice">{submitNotice}</span> : null}
           </div>
         </div>

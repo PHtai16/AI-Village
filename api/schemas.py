@@ -50,6 +50,7 @@ class SubmitTaskHttpRequest(BaseModel):
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
     execute_mode: Literal["queue", "sync", "background"] = "background"
     auto_plan: bool = True
+    orchestration_mode: Literal["auto", "fast", "team"] = "auto"
 
     @field_validator("prompt", "idempotency_key")
     @classmethod
@@ -72,6 +73,7 @@ class ChatMessageHttpRequest(BaseModel):
     input_references: list[str] = Field(default_factory=list, max_length=64)
     execute_mode: Literal["queue", "sync", "background"] = "background"
     auto_plan: bool = True
+    orchestration_mode: Literal["auto", "fast", "team"] = "auto"
 
     @field_validator("message")
     @classmethod

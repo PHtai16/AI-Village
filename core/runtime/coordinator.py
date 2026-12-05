@@ -63,7 +63,7 @@ from core.orchestration.meeting_models import (
     MeetingOpenRequest,
     MeetingTurnRequest,
 )
-from core.orchestration.planning import MasterPlanningService
+from core.orchestration.planning import MasterPlanningService, is_direct_conversational_query
 from core.orchestration.planning_models import (
     PlanApprovalRequiredError,
     PlanRoutingProposal,
@@ -660,7 +660,47 @@ class ApplicationCoordinator:
 
         try:
             plan_out = None
-            if not step_specs and request.auto_plan:
+            use_fast_direct = (not step_specs) and (
+                request.orchestration_mode == "fast"
+                or (
+                    request.orchestration_mode == "auto"
+                    and request.auto_plan
+                    and is_direct_conversational_query(request.prompt)
+                )
+            )
+            if use_fast_direct:
+                answer_path = f"workspace/{task.task_id}/outputs/answer.md"
+                direct_step = PlanStepSpec(
+                    step_id="step_01_direct_answer",
+                    order=0,
+                    title="Trả lời trực tiếp yêu cầu",
+                    description=(
+                        "Trả lời trực tiếp, rõ ràng, tự nhiên và ngắn gọn bằng tiếng Việt cho câu hỏi hoặc yêu cầu sau "
+                        f"(đi thẳng vào trọng tâm, không lập kế hoạch rườm rà): {request.prompt}"
+                    ),
+                    depends_on=[],
+                    required_capabilities=["workspace_artifact_authoring"],
+                    input_formats=["text"],
+                    output_formats=["workspace_file_artifact"],
+                    expected_inputs=[],
+                    expected_outputs=[answer_path],
+                    allowed_read_paths=[],
+                    allowed_write_paths=[answer_path],
+                    required_tools=[],
+                    acceptance_criteria=["Câu trả lời trực tiếp, đúng trọng tâm câu hỏi của người dùng."],
+                    proposed_agent_ids=[],
+                )
+                plan_out = self._planning.create_plan(
+                    brief=brief.model_copy(update={"required_outputs": [answer_path]}),
+                    auth_context=request.auth_context,
+                    timestamp=plan_ts,
+                    steps=[direct_step],
+                    routing_proposal=routing,
+                    planning_source="operator_supplied",
+                    approval_id=request.approval_id,
+                    correlation_id=corr_id,
+                )
+            elif not step_specs and (request.auto_plan or request.orchestration_mode == "team"):
                 try:
                     eng_plan = self._planning.create_plan_with_engine(
                         brief=brief,

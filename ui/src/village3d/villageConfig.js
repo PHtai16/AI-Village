@@ -45,6 +45,18 @@ const DEPT_COLOR_MAP = {
   orchestration: '#F8C8DC',
 };
 
+export const DEPT_VIETNAMESE_TITLES = {
+  reception: 'Lễ tân & Tiếp nhận',
+  hr: 'Nhân sự & Đội ngũ',
+  marketing: 'Nghiên cứu & Nội dung',
+  it: 'Kỹ thuật & Lập trình',
+  vault: 'Kho Tri thức Vault',
+  qa: 'Kiểm định Chất lượng',
+  service: 'Thiết kế & Tài liệu',
+  process: 'Quy trình & Tiến độ',
+  resources: 'Tài nguyên & Chi phí',
+};
+
 /**
  * Fixed 34m x 26m Architectural Dollhouse Cutaway Floorplan.
  * Row North (z=-8.8): reception (-12), hr (-4), marketing (+4), it (+12)
@@ -162,10 +174,10 @@ const KENNEY_POOL = [
 ];
 
 // Up to 3 distinct desk slots inside each 7.2m x 6.0m room so teammates never overlap
-const ROOM_DESK_OFFSETS = [
-  [-1.65, 0, -0.65],
-  [1.65, 0, -0.65],
-  [0, 0, 1.35],
+export const ROOM_DESK_OFFSETS = [
+  [-1.75, 0, -0.45],
+  [1.75, 0, -0.45],
+  [0, 0, 1.45],
 ];
 
 export const VILLAGE_MC_OBJECTS = [
@@ -412,6 +424,7 @@ export function computeDepartmentLayout(departments = []) {
     return {
       department_id: dept.department_id,
       name: dept.name || dept.department_id,
+      displayTitle: DEPT_VIETNAMESE_TITLES[dept.department_id] || dept.name || dept.department_id,
       description: dept.description || '',
       status: dept.status || 'ACTIVE',
       agent_ids: dept.agent_ids || [],
@@ -533,12 +546,24 @@ export function deriveVillageWorldState({
     bucket.push(ag.agent_id);
     agentsByDept.set(ag.department, bucket);
 
+    let speechText = '';
+    if (villageState === 'IN_MEETING') {
+      speechText = '💬 Họp chốt phương án...';
+    } else if (villageState === 'RUNNING') {
+      speechText = visual.isMaster
+        ? '🧠 Đang điều phối...'
+        : `⚡ ${String(assignedTask?.title || 'Đang xử lý').slice(0, 26)}`;
+    } else if (villageState === 'BLOCKED') {
+      speechText = '⚠️ Cần kiểm tra';
+    }
+
     agentStates[ag.agent_id] = {
       agent: ag,
       visual,
       villageState,
       animationClip,
       stateLabel,
+      speechText,
       assignedTask,
       anchor,
       yaw,

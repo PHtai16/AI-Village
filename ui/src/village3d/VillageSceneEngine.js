@@ -3,13 +3,13 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { VILLAGE_MC_OBJECTS, VILLAGE_PALETTE } from './villageConfig.js';
+import { ROOM_DESK_OFFSETS, VILLAGE_MC_OBJECTS, VILLAGE_PALETTE } from './villageConfig.js';
 import { findCorridorPath } from './waypointGraph.js';
 
 const CAMERA_OFFSET = new THREE.Vector3(24, 27, 29);
 
 const CAMERA_PRESETS = {
-  overview: { target: [0, 0, -1.0], zoom: 0.96 },
+  overview: { target: [0, 0, -0.3], zoom: 1.08 },
   master: { target: [-4.0, 0, -0.5], zoom: 1.85 },
   meeting: { target: [4.0, 0, 0], zoom: 1.85 },
   vault: { target: [-12.0, 0, 0], zoom: 1.85 },
@@ -27,34 +27,159 @@ function makePastelMat(hex, roughness = 0.72, extra = {}) {
   });
 }
 
-function makePlaqueSprite(title, bgHex = '#FFF9F0', borderHex = '#C9AD86', textureBag = null) {
+function makeWoodPlankTexture(textureBag = null) {
   const canvas = document.createElement('canvas');
-  canvas.width = 320;
-  canvas.height = 84;
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#E6CEAC';
+  ctx.fillRect(0, 0, 256, 256);
+  const plankH = 32;
+  for (let y = 0; y < 256; y += plankH) {
+    ctx.fillStyle = (y / plankH) % 2 === 0 ? '#E8D2B2' : '#E2C8A4';
+    ctx.fillRect(0, y, 256, plankH - 1);
+    ctx.fillStyle = '#CFAF84';
+    ctx.fillRect(0, y + plankH - 2, 256, 2);
+    const seamX = ((y / plankH) * 96 + 48) % 256;
+    ctx.fillRect(seamX, y, 2, plankH);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(8, 4);
+  if (textureBag) textureBag.push(tex);
+  return tex;
+}
+
+function makeSubtleGridTexture(bgHex, lineHex, textureBag = null) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = bgHex;
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.strokeStyle = lineHex;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, 126, 126);
+  ctx.globalAlpha = 0.38;
+  ctx.beginPath();
+  ctx.moveTo(64, 0);
+  ctx.lineTo(64, 128);
+  ctx.moveTo(0, 64);
+  ctx.lineTo(128, 64);
+  ctx.stroke();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 4);
+  if (textureBag) textureBag.push(tex);
+  return tex;
+}
+
+function makeRoomHeaderSprite(title, accentHex = '#F8C8DC', textureBag = null) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 520;
+  canvas.height = 88;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  ctx.fillStyle = bgHex;
-  ctx.strokeStyle = borderHex;
-  ctx.lineWidth = 6;
+  ctx.fillStyle = 'rgba(54, 43, 37, 0.92)';
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 5;
   ctx.beginPath();
-  ctx.roundRect(6, 6, 308, 72, 20);
+  ctx.roundRect(6, 6, 508, 76, 22);
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = VILLAGE_PALETTE.textBrown;
-  ctx.font = 'bold 25px "Segoe UI", Arial, sans-serif';
+  ctx.fillStyle = '#FFFDF9';
+  ctx.font = 'bold 26px "Segoe UI", Arial, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(String(title || '').slice(0, 22), 160, 43);
+  ctx.fillText(String(title || '').slice(0, 28), 260, 45);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   if (textureBag) textureBag.push(texture);
   const mat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2.3, 0.6, 1);
+  sprite.scale.set(3.5, 0.6, 1);
   return sprite;
+}
+
+function buildWorkstationDesk(accentHex, woodMat, darkMat) {
+  const g = new THREE.Group();
+  const top = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.08, 0.72), woodMat);
+  top.position.set(0, 0.68, -0.35);
+  g.add(top);
+
+  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.66, 0.6), darkMat);
+  legL.position.set(-0.62, 0.34, -0.35);
+  const legR = legL.clone();
+  legR.position.x = 0.62;
+  g.add(legL, legR);
+
+  const monScreen = new THREE.Mesh(
+    new THREE.BoxGeometry(0.68, 0.38, 0.05),
+    new THREE.MeshStandardMaterial({
+      color: '#1E293B',
+      emissive: accentHex,
+      emissiveIntensity: 0.28,
+      roughness: 0.3,
+    })
+  );
+  monScreen.position.set(0, 0.96, -0.5);
+  const monStand = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.22, 0.08), darkMat);
+  monStand.position.set(0, 0.78, -0.5);
+  const keyboard = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.025, 0.16), darkMat);
+  keyboard.position.set(0, 0.73, -0.24);
+  const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.08, 0.26, 10), makePastelMat(accentHex, 0.5));
+  lamp.position.set(0.52, 0.85, -0.42);
+  g.add(monScreen, monStand, keyboard, lamp);
+
+  // Cozy ergonomic chair on agent side
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 0.42), makePastelMat(accentHex, 0.65));
+  seat.position.set(0, 0.42, 0.24);
+  const back = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.38, 0.08), makePastelMat(accentHex, 0.65));
+  back.position.set(0, 0.62, 0.42);
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.14, 0.38, 10), darkMat);
+  stem.position.set(0, 0.2, 0.24);
+  g.add(seat, back, stem);
+  return g;
+}
+
+function buildPottedPlant() {
+  const g = new THREE.Group();
+  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.17, 0.38, 12), makePastelMat('#D97757', 0.75));
+  pot.position.y = 0.22;
+  const foliageA = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 10), makePastelMat('#529471', 0.75));
+  foliageA.position.y = 0.55;
+  const foliageB = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 10), makePastelMat('#6BB38B', 0.75));
+  foliageB.position.set(0.12, 0.74, 0.06);
+  g.add(pot, foliageA, foliageB);
+  return g;
+}
+
+function buildBookcase(woodMat) {
+  const g = new THREE.Group();
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.32, 0.36), woodMat);
+  frame.position.y = 0.72;
+  g.add(frame);
+  const bookColors = ['#F87171', '#60A5FA', '#34D399', '#FBBF24'];
+  for (let row = 0; row < 2; row += 1) {
+    for (let i = 0; i < 4; i += 1) {
+      const book = new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 0.26, 0.28),
+        makePastelMat(bookColors[(i + row) % bookColors.length], 0.6)
+      );
+      book.position.set(-0.32 + i * 0.21, 0.48 + row * 0.46, 0.08);
+      g.add(book);
+    }
+  }
+  return g;
 }
 
 function makeAlertBeacon() {
@@ -234,17 +359,22 @@ function buildMcObjectGroup(spec, textureBag) {
     child.userData = { pickType: 'mc_object', componentId: spec.componentId, spec };
   });
 
-  const plaque = makePlaqueSprite(spec.shortLabel, '#FFF9F0', spec.color, textureBag);
-  if (plaque) {
-    plaque.position.y = 2.15;
-    group.add(plaque);
-  }
+  const accentRingMat = new THREE.MeshStandardMaterial({
+    color: spec.color,
+    emissive: spec.color,
+    emissiveIntensity: 0.25,
+    roughness: 0.45,
+  });
+  const accentRing = new THREE.Mesh(new THREE.RingGeometry(0.76, 0.9, 24), accentRingMat);
+  accentRing.rotation.x = -Math.PI / 2;
+  accentRing.position.y = 0.125;
+  group.add(accentRing);
 
   const beacon = makeAlertBeacon();
-  beacon.position.y = 2.6;
+  beacon.position.y = 2.45;
   group.add(beacon);
 
-  return { group, beacon, screenMat };
+  return { group, beacon, screenMat, accentRingMat };
 }
 
 function buildDepartmentRoom(deptLayout, cutawayWallList, textureBag) {
@@ -262,9 +392,10 @@ function buildDepartmentRoom(deptLayout, cutawayWallList, textureBag) {
   floorBase.receiveShadow = true;
   group.add(floorBase);
 
+  const rugTex = makeSubtleGridTexture(deptLayout.color, 'rgba(91, 78, 71, 0.14)', textureBag);
   const rug = new THREE.Mesh(
     new THREE.BoxGeometry(rw - 0.55, 0.04, rd - 0.55),
-    makePastelMat(deptLayout.color, 0.84)
+    makePastelMat('#FFFFFF', 0.84, rugTex ? { map: rugTex } : { color: deptLayout.color })
   );
   rug.position.y = 0.16;
   rug.receiveShadow = true;
@@ -337,50 +468,42 @@ function buildDepartmentRoom(deptLayout, cutawayWallList, textureBag) {
     addWallSeg(rw + 0.1, 0.14, 0.22, 0, 0.56, rd / 2 - thick / 2, true, deptLayout.color);
   }
 
-  // 1 Functional Signature Prop per Department Room (keeps cutaway interior airy and readable)
+  // Rich Cozy Studio Room Interiors (workstations aligned to agent slots + bookcases + potted plants)
   const woodMat = makePastelMat(VILLAGE_PALETTE.woodPath, 0.72);
   const accentMat = makePastelMat(deptLayout.color, 0.55);
   const darkMat = makePastelMat('#475569', 0.45);
-  const propZ = deptLayout.doorFace === 'north' ? 1.55 : -1.45;
+  const backZ = deptLayout.doorFace === 'north' ? 2.35 : -2.35;
 
-  switch (deptLayout.propKind) {
-    case 'reception_counter': {
-      const counter = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.92, 0.75), makePastelMat('#FFF9F0', 0.6));
-      counter.position.set(0, 0.6, propZ);
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.22, 0.8), accentMat);
-      trim.position.set(0, 0.98, propZ);
-      group.add(counter, trim);
-      break;
-    }
-    case 'dev_rack': {
-      const desk = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.12, 0.95), woodMat);
-      desk.position.set(0, 0.82, propZ);
-      const monL = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.48, 0.08), darkMat);
-      monL.position.set(-0.65, 1.14, propZ - 0.15);
-      const monR = monL.clone();
-      monR.position.x = 0.65;
-      group.add(desk, monL, monR);
-      break;
-    }
-    case 'vault_archive':
-    case 'qa_bench': {
-      const shelf = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.35, 0.65), woodMat);
-      shelf.position.set(0, 0.82, propZ + 0.3);
-      const topAccent = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.18, 0.7), accentMat);
-      topAccent.position.set(0, 1.55, propZ + 0.3);
-      group.add(shelf, topAccent);
-      break;
-    }
-    default: {
-      const desk = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.12, 0.92), woodMat);
-      desk.position.set(0, 0.8, propZ);
-      const monitor = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.46, 0.08), darkMat);
-      monitor.position.set(0, 1.1, propZ - 0.12);
-      const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.12, 0.36, 10), accentMat);
-      lamp.position.set(0.82, 1.04, propZ);
-      group.add(desk, monitor, lamp);
-      break;
-    }
+  const deskCount = Math.min(3, Math.max(2, (deptLayout.agent_ids || []).length || 2));
+  for (let i = 0; i < deskCount; i += 1) {
+    const off = ROOM_DESK_OFFSETS[i];
+    const ws = buildWorkstationDesk(deptLayout.color, woodMat, darkMat);
+    ws.position.set(off[0], 0, off[2]);
+    ws.rotation.y = (deptLayout.facingYaw || 0) + Math.PI;
+    group.add(ws);
+  }
+
+  const shelf = buildBookcase(woodMat);
+  shelf.position.set(-2.35, 0, backZ);
+  if (deptLayout.doorFace === 'north') shelf.rotation.y = Math.PI;
+  group.add(shelf);
+
+  const plantL = buildPottedPlant();
+  plantL.position.set(2.75, 0, backZ);
+  group.add(plantL);
+
+  if (deptLayout.propKind === 'reception_counter') {
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.85, 0.65), makePastelMat('#FFF9F0', 0.6));
+    counter.position.set(0.4, 0.52, backZ);
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.18, 0.7), accentMat);
+    trim.position.set(0.4, 0.94, backZ);
+    group.add(counter, trim);
+  } else if (deptLayout.propKind === 'vault_archive' || deptLayout.propKind === 'qa_bench') {
+    const cabinet = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.32, 0.55), woodMat);
+    cabinet.position.set(0.55, 0.76, backZ);
+    const topAccent = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.14, 0.6), accentMat);
+    topAccent.position.set(0.55, 1.46, backZ);
+    group.add(cabinet, topAccent);
   }
 
   group.traverse((child) => {
@@ -396,9 +519,15 @@ function buildDepartmentRoom(deptLayout, cutawayWallList, textureBag) {
     };
   });
 
-  const sign = makePlaqueSprite(deptLayout.name || deptLayout.department_id.toUpperCase(), '#FFF9F0', deptLayout.color, textureBag);
+  const sign = makeRoomHeaderSprite(deptLayout.displayTitle || deptLayout.name || deptLayout.department_id, deptLayout.color, textureBag);
   if (sign) {
-    sign.position.set(0, 2.55, deptLayout.doorFace === 'north' ? 2.45 : -2.45);
+    if (deptLayout.doorFace === 'north') {
+      sign.position.set(0, 0.72, 3.28);
+    } else if (deptLayout.doorFace === 'ns') {
+      sign.position.set(cx < 0 ? -3.3 : 3.3, 2.55, -3.1);
+    } else {
+      sign.position.set(0, 2.55, -3.0);
+    }
     group.add(sign);
   }
 
@@ -538,7 +667,7 @@ export class VillageSceneEngine {
   _updateOrthoFrustum(width, height) {
     if (!this.camera) return;
     const aspect = Math.max(0.35, width / Math.max(1, height));
-    const halfH = Math.max(15, 22 / aspect);
+    const halfH = Math.max(13.8, 20.8 / aspect);
     const halfW = halfH * aspect;
     this.camera.left = -halfW;
     this.camera.right = halfW;
@@ -569,7 +698,7 @@ export class VillageSceneEngine {
   }
 
   _buildDollhouseFloorplan() {
-    // Unified 35.6m x 26.8m Dollhouse slab + dark wood baseboard trim
+    // Unified 35.6m x 26.8m Dollhouse slab + textured architectural surface
     const outerSlab = new THREE.Mesh(
       new THREE.BoxGeometry(36.0, 0.34, 27.2),
       makePastelMat(VILLAGE_PALETTE.floorSlab, 0.9)
@@ -578,16 +707,18 @@ export class VillageSceneEngine {
     outerSlab.receiveShadow = true;
     this.archGroup.add(outerSlab);
 
+    const floorTex = makeSubtleGridTexture(VILLAGE_PALETTE.plazaTile, '#DFCCB3', this.createdTextures);
     const creamSurface = new THREE.Mesh(
       new THREE.BoxGeometry(34.6, 0.06, 25.8),
-      makePastelMat(VILLAGE_PALETTE.plazaTile, 0.86)
+      makePastelMat('#FFFFFF', 0.86, floorTex ? { map: floorTex } : { color: VILLAGE_PALETTE.plazaTile })
     );
     creamSurface.position.y = 0.01;
     creamSurface.receiveShadow = true;
     this.archGroup.add(creamSurface);
 
-    // Connected Oak Wood Corridors linking North Row, Central Spine & South Row
-    const oakMat = makePastelMat(VILLAGE_PALETTE.woodPath, 0.8);
+    // Connected Oak Wood Planks Corridors linking North Row, Central Spine & South Row
+    const plankTex = makeWoodPlankTexture(this.createdTextures);
+    const oakMat = makePastelMat('#FFFFFF', 0.78, plankTex ? { map: plankTex } : { color: VILLAGE_PALETTE.woodPath });
     const northHall = new THREE.Mesh(new THREE.BoxGeometry(32.2, 0.07, 1.85), oakMat);
     northHall.position.set(0, 0.025, -4.5);
     northHall.receiveShadow = true;
@@ -606,23 +737,29 @@ export class VillageSceneEngine {
     this.archGroup.add(northHall, southHall, centerConnector, westConnector, eastConnector);
 
     // Central Master Hub Pad (x=-4, z=0)
+    const hubTex = makeSubtleGridTexture('#FFF5E8', '#ECD8BF', this.createdTextures);
     const hubRug = new THREE.Mesh(
       new THREE.BoxGeometry(6.8, 0.08, 6.2),
-      makePastelMat('#FFF5E8', 0.82)
+      makePastelMat('#FFFFFF', 0.82, hubTex ? { map: hubTex } : { color: '#FFF5E8' })
     );
     hubRug.position.set(-4.0, 0.04, 0);
     hubRug.receiveShadow = true;
     this.archGroup.add(hubRug);
-    const hubLabel = makePlaqueSprite('MASTER COMMAND HUB', '#FFF9F0', '#F8C8DC', this.createdTextures);
+    const hubPlant = buildPottedPlant();
+    hubPlant.position.set(-6.9, 0, -2.5);
+    this.archGroup.add(hubPlant);
+
+    const hubLabel = makeRoomHeaderSprite('BÀN ĐIỀU PHỐI MASTER', '#F8C8DC', this.createdTextures);
     if (hubLabel) {
-      hubLabel.position.set(-4.0, 2.55, -3.1);
+      hubLabel.position.set(-4.0, 2.55, -3.15);
       this.archGroup.add(hubLabel);
     }
 
     // Central Frosted Glass Meeting Room (x=+4, z=0)
+    const meetTex = makeSubtleGridTexture('#EFE8FB', '#D7C9F2', this.createdTextures);
     const meetingFloor = new THREE.Mesh(
       new THREE.BoxGeometry(6.8, 0.08, 6.2),
-      makePastelMat('#EFE8FB', 0.8)
+      makePastelMat('#FFFFFF', 0.8, meetTex ? { map: meetTex } : { color: '#EFE8FB' })
     );
     meetingFloor.position.set(4.0, 0.04, 0);
     meetingFloor.receiveShadow = true;
@@ -654,23 +791,38 @@ export class VillageSceneEngine {
     glassEast.position.set(7.35, 0.85, 0);
     this.archGroup.add(glassWestTop, glassWestBot, glassEast);
 
-    const meetLabel = makePlaqueSprite('PHÒNG HỌP KÍNH', '#FFF9F0', '#DCD0F5', this.createdTextures);
+    const meetLabel = makeRoomHeaderSprite('PHÒNG HỌP KÍNH', '#DCD0F5', this.createdTextures);
     if (meetLabel) {
-      meetLabel.position.set(4.0, 2.55, -3.1);
+      meetLabel.position.set(4.0, 2.55, -3.15);
       this.archGroup.add(meetLabel);
     }
 
-    // South-East Operations & Cafe Corner (x=+12, z=+8.8)
+    // South-East Operations & Cozy Lounge Corner (x=+12, z=+8.8)
+    const opsTex = makeSubtleGridTexture('#E8EEF5', '#CFDCEB', this.createdTextures);
     const opsFloor = new THREE.Mesh(
       new THREE.BoxGeometry(7.2, 0.1, 6.0),
-      makePastelMat('#E8EEF5', 0.85)
+      makePastelMat('#FFFFFF', 0.85, opsTex ? { map: opsTex } : { color: '#E8EEF5' })
     );
     opsFloor.position.set(12.0, 0.05, 8.8);
     opsFloor.receiveShadow = true;
     this.archGroup.add(opsFloor);
-    const opsLabel = makePlaqueSprite('TRẠM HẠ TẦNG & OPS', '#FFF9F0', '#CBE4F9', this.createdTextures);
+
+    // Cozy espresso counter & pastel lounge sofa inside South-East Lounge
+    const sofaBase = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.42, 0.85), makePastelMat('#F8C8DC', 0.7));
+    sofaBase.position.set(11.2, 0.26, 10.95);
+    const sofaBack = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.5, 0.22), makePastelMat('#E8A8C3', 0.7));
+    sofaBack.position.set(11.2, 0.62, 11.28);
+    const coffeeBar = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.86, 0.65), makePastelMat(VILLAGE_PALETTE.woodDark, 0.65));
+    coffeeBar.position.set(13.8, 0.48, 11.0);
+    const espresso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.44, 0.36), makePastelMat('#334155', 0.35));
+    espresso.position.set(13.8, 1.12, 11.0);
+    const opsPlant = buildPottedPlant();
+    opsPlant.position.set(9.1, 0, 11.0);
+    this.archGroup.add(sofaBase, sofaBack, coffeeBar, espresso, opsPlant);
+
+    const opsLabel = makeRoomHeaderSprite('TRẠM HẠ TẦNG & CAFE', '#CBE4F9', this.createdTextures);
     if (opsLabel) {
-      opsLabel.position.set(12.0, 2.55, 11.4);
+      opsLabel.position.set(12.0, 2.55, 11.8);
       this.archGroup.add(opsLabel);
     }
   }
@@ -892,6 +1044,11 @@ export class VillageSceneEngine {
       );
       entry.labelInnerEl.dataset.state = st.villageState;
       entry.dotEl.style.background = stateColor;
+      if (entry.speechEl) {
+        entry.speechEl.dataset.state = st.villageState;
+        entry.speechEl.textContent = st.speechText || '';
+        entry.speechEl.style.display = st.speechText ? 'block' : 'none';
+      }
 
       if (entry.waypoints.length === 0) {
         this._playEntryClip(entry, st.animationClip);
@@ -913,9 +1070,16 @@ export class VillageSceneEngine {
     avatarHolder.add(buildProceduralChibi(st.visual.accentColor));
     group.add(avatarHolder);
 
-    // Crisp CSS2DRenderer badge: root wrapper stays untouched for CSS2DRenderer transform, inner child shifts for overlap
+    // Crisp CSS2DRenderer badge + live speech bubble above active/meeting/blocked agents
     const labelRootEl = document.createElement('div');
     labelRootEl.className = 'v25-label-root';
+
+    const speechEl = document.createElement('div');
+    speechEl.className = 'v25-speech-bubble';
+    speechEl.dataset.state = st.villageState;
+    speechEl.textContent = st.speechText || '';
+    speechEl.style.display = st.speechText ? 'block' : 'none';
+
     const labelInnerEl = document.createElement('div');
     labelInnerEl.className = 'v25-label-inner';
     labelInnerEl.dataset.state = st.villageState;
@@ -929,7 +1093,7 @@ export class VillageSceneEngine {
     textEl.textContent = st.visual.isMaster ? 'Master' : st.visual.roleTag || st.agent.name;
 
     labelInnerEl.append(dotEl, textEl);
-    labelRootEl.appendChild(labelInnerEl);
+    labelRootEl.append(speechEl, labelInnerEl);
 
     const labelObj = new CSS2DObject(labelRootEl);
     labelObj.position.set(0, 2.22, 0);
@@ -958,6 +1122,7 @@ export class VillageSceneEngine {
       beacon,
       labelObj,
       labelRootEl,
+      speechEl,
       labelInnerEl,
       dotEl,
       finalTargetPos: new THREE.Vector3(st.anchor[0], st.anchor[1], st.anchor[2]),
@@ -1039,6 +1204,12 @@ export class VillageSceneEngine {
       const nextKey = hit ? `${hit.pickType}:${hit.componentId || hit.departmentId || hit.agentId}` : null;
       if (nextKey !== this.hoveredKey) {
         this.hoveredKey = nextKey;
+        const hoveredObjId = hit?.pickType === 'mc_object' ? hit.componentId : null;
+        for (const [cid, item] of this.mcObjectMap.entries()) {
+          if (item.accentRingMat) {
+            item.accentRingMat.emissiveIntensity = cid === hoveredObjId ? 0.85 : 0.25;
+          }
+        }
         this.onHoverInfo?.(hit);
       }
     };
@@ -1138,9 +1309,13 @@ export class VillageSceneEngine {
         entry.agentId === this.selectedAgentId;
       if (hideIdle && !isUrgentOrSelected) {
         entry.labelInnerEl.style.display = 'none';
+        if (entry.speechEl) entry.speechEl.style.display = 'none';
         continue;
       }
       entry.labelInnerEl.style.display = 'inline-flex';
+      if (entry.speechEl) {
+        entry.speechEl.style.display = entry.stateData?.speechText ? 'block' : 'none';
+      }
       this._tmpProjVec.setFromMatrixPosition(entry.labelObj.matrixWorld).project(this.camera);
       const sx = (this._tmpProjVec.x + 1) * halfW;
       const sy = (-this._tmpProjVec.y + 1) * halfH;
@@ -1155,6 +1330,9 @@ export class VillageSceneEngine {
       }
       placed.push({ x: sx, y: sy - offsetY });
       entry.labelInnerEl.style.transform = `translate(-50%, calc(-100% - ${offsetY}px))`;
+      if (entry.speechEl) {
+        entry.speechEl.style.transform = `translate(-50%, calc(-100% - ${offsetY + 24}px))`;
+      }
     }
   }
 

@@ -115,6 +115,7 @@ class PipelineExecutionRequest(BaseModel):
     auto_reconcile_process_handoff: bool = True
     deliver_to_process_on_cleanup: bool = True
     auto_plan: bool = False
+    orchestration_mode: Literal["auto", "fast", "team"] = "auto"
     auto_meeting: bool = True
     temp_targets: list[TempCleanupTarget] = Field(default_factory=list, max_length=256)
     preserve_paths: list[str] = Field(default_factory=list, max_length=256)

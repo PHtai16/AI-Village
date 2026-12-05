@@ -58,6 +58,7 @@ class SubmitTaskCommand(BaseModel):
     correlation_id: str | None = Field(default=None, min_length=1, max_length=80)
     execute_immediately: bool = False
     auto_plan: bool = False
+    orchestration_mode: Literal["auto", "fast", "team"] = "auto"
     auth_context: TrustedAuthContext
     timestamp: datetime | None = None
 
@@ -899,6 +900,7 @@ class DeliverableItemDTO(BaseModel):
     byte_size: int = Field(ge=0)
     content_type: str | None = None
     download_url: str
+    text_preview: str | None = None
 
 
 class DeliverableBundleDTO(BaseModel):
@@ -910,6 +912,7 @@ class DeliverableBundleDTO(BaseModel):
     task_title: str
     task_status: TaskStatus
     summary: str | None = None
+    direct_answer: str | None = None
     meeting_decision_summary: str | None = None
     qa_status: str
     artifacts: list[DeliverableItemDTO] = Field(default_factory=list)

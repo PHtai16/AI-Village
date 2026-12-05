@@ -79,6 +79,66 @@ def _resolve_plan_actor_id(auth_context: TrustedAuthContext) -> str:
         return "core.master"
 
 
+_MULTI_BUILD_DIRECTIVES: tuple[str, ...] = (
+    "lập kế hoạch chi tiết",
+    "chia nhóm",
+    "họp bàn",
+    "xây dựng website",
+    "viết mã nguồn",
+    "tạo báo cáo đầy đủ",
+    "phân tích dữ liệu từ",
+    "thiết kế hệ thống",
+    "triển khai dự án",
+)
+
+_CONVERSATIONAL_PREFIXES: tuple[str, ...] = (
+    "hỏi:",
+    "hoi:",
+    "q:",
+    "câu hỏi:",
+    "cho hỏi",
+    "cho t hỏi",
+    "cho tôi hỏi",
+    "t hỏi",
+    "m cho t hỏi",
+)
+
+_CONVERSATIONAL_SUFFIXES: tuple[str, ...] = (
+    "không",
+    "không?",
+    "ko",
+    "ko?",
+    "chưa",
+    "sao",
+    "thế nào",
+    "như thế nào",
+    "như nào",
+    "là gì",
+    "được không",
+    "phải không",
+    "vậy",
+)
+
+
+def is_direct_conversational_query(prompt: str) -> bool:
+    """Detect short direct questions that deserve a 1-step reply instead of multi-step planning."""
+    text = " ".join((prompt or "").strip().split())
+    if not text:
+        return False
+    words = text.split()
+    if len(words) > 60:
+        return False
+    lower = text.lower()
+    if any(directive in lower for directive in _MULTI_BUILD_DIRECTIVES):
+        return False
+    if any(lower.startswith(prefix) for prefix in _CONVERSATIONAL_PREFIXES):
+        return True
+    if lower.endswith("?"):
+        return True
+    stripped = lower.rstrip("?.! ")
+    return any(stripped.endswith(suffix) or lower.endswith(suffix) for suffix in _CONVERSATIONAL_SUFFIXES)
+
+
 class MasterEngineStepPayload(BaseModel):
     """Strict JSON schema for a single step proposed by an Engine during planning."""
 

@@ -164,6 +164,7 @@ def create_mission_router(
                 acceptance_criteria=cmd.acceptance_criteria,
                 input_references=cmd.input_references,
                 auto_plan=cmd.auto_plan,
+                orchestration_mode=cmd.orchestration_mode,
                 auth_context=auth,
                 timestamp=datetime.now(timezone.utc),
             )
@@ -185,6 +186,7 @@ def create_mission_router(
                 priority=body.priority,
                 input_references=body.input_references,
                 auto_plan=body.auto_plan,
+                orchestration_mode=body.orchestration_mode,
                 auth_context=auth,
                 timestamp=datetime.now(timezone.utc),
             )
@@ -233,6 +235,7 @@ def create_mission_router(
                 input_references=body.input_references,
                 idempotency_key=body.idempotency_key,
                 auto_plan=body.auto_plan,
+                orchestration_mode=body.orchestration_mode,
                 auth_context=auth,
                 timestamp=datetime.now(timezone.utc),
             )

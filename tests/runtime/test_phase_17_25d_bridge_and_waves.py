@@ -561,6 +561,7 @@ def test_auto_plan_normalizes_non_outputs_work_paths_to_manifest_bounds(tmp_path
                 prompt="Hỏi: nếu bây giờ giao cho bạn xây dựng lại văn phòng thì có làm được không?",
                 title="Feasibility Check",
                 auto_plan=True,
+                orchestration_mode="team",
                 auth_context=_op_auth(),
                 timestamp=_utc(5),
             )
@@ -731,6 +732,26 @@ def test_full_bleed_25d_default_route_desktop_and_mobile_layout(tmp_path: Path) 
             )
             assert overflow_desktop is False
 
+            # Full-HD 1920x1080 must fill 100% viewport with zero white right column or fake approvals
+            page.set_viewport_size({"width": 1920, "height": 1080})
+            page.wait_for_timeout(200)
+            layout_1920 = page.evaluate(
+                """() => {
+                    const canvas = document.querySelector('.village-canvas-mount-fullbleed canvas');
+                    return {
+                        scrollW: document.documentElement.scrollWidth,
+                        innerW: window.innerWidth,
+                        canvasW: canvas ? canvas.clientWidth : 0,
+                        canvasH: canvas ? canvas.clientHeight : 0,
+                    };
+                }"""
+            )
+            assert layout_1920["scrollW"] <= layout_1920["innerW"]
+            assert layout_1920["canvasW"] >= 1900, f"1920x1080 canvas clipped: {layout_1920}"
+            assert layout_1920["canvasH"] >= 1060, f"1920x1080 height clipped: {layout_1920}"
+            assert page.get_by_text("Cần duyệt: 0").is_visible()
+            assert page.get_by_role("button", name="Duyệt gấp").count() == 0
+
             # Mobile 360x780 responsive HUD + Bottom Sheet drawer without overflow
             page.set_viewport_size({"width": 360, "height": 780})
             page.get_by_test_id("toggle-catalog-drawer").click()
@@ -773,3 +794,55 @@ def test_agy_mcp_deny_settings_live(tmp_path: Path) -> None:
     )
     res = adapter.stream_task(req)
     assert res.status == "SUCCEEDED"
+
+
+def test_fast_conversational_qa_skips_engine_plan_and_populates_direct_answer(tmp_path: Path) -> None:
+    """Short conversational questions skip redundant engine planning and return direct_answer in DeliverableBundle."""
+    from core.orchestration.planning import is_direct_conversational_query
+
+    assert is_direct_conversational_query("Hỏi: bây giờ giao làm lại giao diện văn phòng có được không?") is True
+    assert (
+        is_direct_conversational_query(
+            "Lập kế hoạch chi tiết nghiên cứu thị trường, viết nội dung website và thiết kế hệ thống"
+        )
+        is False
+    )
+
+    adapter = _WaveAndPlanTestAdapter(plan_json_text="{}", slow_parallel_barrier=False)
+    reg = EngineRegistry()
+    reg.register_adapter(adapter, set_default_for_provider=True)
+
+    container = build_application_container(
+        _make_cfg(tmp_path, seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg),
+        now=_utc(),
+    )
+    app = create_api_app(
+        container,
+        auth_resolver=LocalPolicyAuthResolver(api_token=None, actor_id="operator.alice"),
+        owns_container=False,
+    )
+    try:
+        res = container.coordinator.execute_pipeline(
+            PipelineExecutionRequest(
+                prompt="Hỏi: bây giờ hệ thống có trả lời trực tiếp được không?",
+                auto_plan=True,
+                orchestration_mode="auto",
+                auth_context=_op_auth(),
+                timestamp=_utc(1),
+            )
+        )
+        assert res.task_status == "COMPLETED"
+        assert len(adapter.prompts_seen) == 1, (
+            f"Expected 1 direct engine call without planning call, got {len(adapter.prompts_seen)}"
+        )
+
+        client = TestClient(app)
+        resp = client.get(f"/api/v1/tasks/{res.task_id}/deliverables")
+        assert resp.status_code == 200, resp.text
+        bundle = resp.json()
+        assert bundle["direct_answer"]
+        assert bundle["artifacts"][0]["download_url"].endswith("/download")
+        assert bundle["artifacts"][0]["text_preview"]
+    finally:
+        shutdown_application(container)

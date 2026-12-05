@@ -12,6 +12,7 @@ export function MasterChatView({ routeParams }) {
   const [convDetail, setConvDetail] = useState(null);
   const [activeTaskId, setActiveTaskId] = useState(routeParams.get('task') || '');
   const [taskDetail, setTaskDetail] = useState(null);
+  const [deliverables, setDeliverables] = useState(null);
   const [checklist, setChecklist] = useState(null);
   const [timeline, setTimeline] = useState([]);
 
@@ -55,15 +56,17 @@ export function MasterChatView({ routeParams }) {
         }
       }
       if (activeTaskId) {
-        const [td, chk, tl] = await Promise.all([
+        const [td, chk, tl, deliv] = await Promise.all([
           apiClient.getTask(activeTaskId),
           apiClient.getTaskChecklist(activeTaskId),
           apiClient.getTaskTimeline(activeTaskId),
+          apiClient.getTaskDeliverables(activeTaskId).catch(() => null),
         ]);
         if (seq !== loadSeqRef.current) return;
         setTaskDetail(td);
         setChecklist(chk);
         setTimeline(tl?.entries || []);
+        setDeliverables(deliv);
       }
     } catch (err) {
       if (seq === loadSeqRef.current) {
@@ -211,11 +214,11 @@ export function MasterChatView({ routeParams }) {
             <div className="conv-turns">
               <h3>Lịch sử tin nhắn ({convDetail.turns.length})</h3>
               {convDetail.turns.map((turn) => (
-                <div key={turn.turn_id} className={`chat-bubble role-${turn.speaker_role}`}>
+                <div key={turn.turn_id} className={`chat-bubble role-${turn.role || turn.speaker_role || 'user'}`}>
                   <div className="bubble-meta tabular-nums">
-                    <strong>{turn.speaker_id}</strong> · {formatDateTime(turn.created_at)}
+                    <strong>{turn.sender_actor_id || turn.speaker_id || 'operator'}</strong> · {formatDateTime(turn.created_at)}
                   </div>
-                  <div>{turn.content}</div>
+                  <div>{turn.message_text || turn.content}</div>
                 </div>
               ))}
             </div>
@@ -318,11 +321,14 @@ export function MasterChatView({ routeParams }) {
               onChange={(e) => setActiveTaskId(e.target.value)}
             >
               <option value="">-- Chọn Task --</option>
-              {tasks.map((t) => (
-                <option key={t.task_id} value={t.task_id}>
-                  {t.title} ({t.status})
-                </option>
-              ))}
+              {tasks.map((t) => {
+                const shortTitle = t.title.length > 56 ? `${t.title.slice(0, 56)}…` : t.title;
+                return (
+                  <option key={t.task_id} value={t.task_id} title={t.title}>
+                    {shortTitle} ({t.status})
+                  </option>
+                );
+              })}
             </select>
           </div>
 
@@ -339,6 +345,13 @@ export function MasterChatView({ routeParams }) {
                 </strong>
               </div>
               <div className="muted-text">{getStatusExplanation(taskDetail.status)}</div>
+
+              {deliverables?.direct_answer ? (
+                <div className="chat-answer-card">
+                  <strong>Phản hồi từ AI Village</strong>
+                  <div className="chat-answer-body">{deliverables.direct_answer}</div>
+                </div>
+              ) : null}
 
               {checklist?.items?.length ? (
                 <ul className="compact-list">
@@ -413,20 +426,25 @@ export function MasterChatView({ routeParams }) {
                 </button>
               </div>
 
-              {timeline.length > 0 ? (
-                <div className="mini-stream">
-                  <h4>Stream sự kiện nhiệm vụ ({timeline.length})</h4>
-                  <ul className="timeline-list">
-                    {timeline.slice(-6).reverse().map((ev) => (
-                      <li key={ev.event_id} className="timeline-item">
-                        <span className="seq-tag tabular-nums">#{ev.sequence_number}</span>
-                        <span className="mono">{ev.event_type}</span>
-                        <span>{ev.summary}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
+              {(() => {
+                const visibleEvents = timeline.filter(
+                  (ev) => !String(ev.event_type || '').startsWith('governance.')
+                );
+                if (visibleEvents.length === 0) return null;
+                return (
+                  <div className="mini-stream">
+                    <h4>Tiến trình thực thi ({visibleEvents.length})</h4>
+                    <ul className="timeline-list">
+                      {visibleEvents.slice(-5).reverse().map((ev) => (
+                        <li key={ev.event_id} className="timeline-item">
+                          <span className="seq-tag tabular-nums">#{ev.sequence_number}</span>
+                          <span>{ev.summary || ev.event_type}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })()}
             </div>
           ) : (
             <EmptyState title="Chưa chọn Task để theo dõi" />
