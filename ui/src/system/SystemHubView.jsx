@@ -166,15 +166,24 @@ export function SystemHubView({ routeParams }) {
                   {role.purpose && <p className="muted-text">{role.purpose}</p>}
 
                   <div className="sys-subagent-list">
-                    {role.subagents.map((ag) => (
+                    {role.subagents.map((ag) => {
+                      const rawRt = String(ag.runtime_session_status || '').toUpperCase();
+                      const isInactiveSession = !rawRt || ['CLOSED', 'FAILED', 'TERMINATED', 'CANCELLED'].includes(rawRt);
+                      const liveBadgeStatus = isInactiveSession ? 'IDLE' : rawRt;
+                      return (
                       <div key={ag.agent_id} className="sys-subagent-row">
                         <div className="ws-card-top">
                           <strong>{ag.name || ag.agent_id}</strong>
-                          <StatusBadge status={ag.runtime_session_status || 'IDLE'} />
+                          <StatusBadge status={liveBadgeStatus} />
                         </div>
                         <div className="muted-text mono">
                           {ag.agent_id}{ag.role ? ` · ${ag.role}` : ''}
                         </div>
+                        {rawRt === 'FAILED' ? (
+                          <div className="muted-text" style={{ fontSize: '0.75rem' }}>
+                            Phiên gần nhất: FAILED
+                          </div>
+                        ) : null}
                         <div className="sys-model-badge">
                           Model tách rời: <span className="mono">{ag.model_id || ag.provider_id || 'Provider mặc định'}</span>
                         </div>
@@ -188,7 +197,8 @@ export function SystemHubView({ routeParams }) {
                             ))}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </article>
               ))}

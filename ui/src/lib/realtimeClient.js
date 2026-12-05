@@ -7,7 +7,8 @@ export function connectRealtimeStream({ onStateChange, onSnapshot, onJournalEven
   function open() {
     if (closed) return;
     onStateChange?.('RECONNECTING');
-    const url = `/api/v1/events/stream?after_sequence=${lastSequence}&include_snapshot=true&poll_interval_ms=300`;
+    const tailFlag = lastSequence === 0 ? 'true' : 'false';
+    const url = `/api/v1/events/stream?after_sequence=${lastSequence}&include_snapshot=true&start_from_latest=${tailFlag}&poll_interval_ms=500`;
     source = new EventSource(url);
 
     source.addEventListener('open', () => {

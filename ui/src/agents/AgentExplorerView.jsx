@@ -144,11 +144,25 @@ export function AgentExplorerView({ routeParams }) {
                         <div className="muted-text">
                           {ag.department} · {ag.role}
                         </div>
+                        {String(ag.runtime_session_status || '').toUpperCase() === 'FAILED' ? (
+                          <div className="muted-text" style={{ fontSize: '0.75rem' }}>
+                            Phiên gần nhất: FAILED
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                     <div className="badge-stack">
                       <StatusBadge status={ag.registration_status} />
-                      <StatusBadge status={ag.runtime_session_status || 'IDLE_NO_SESSION'} />
+                      <StatusBadge
+                        status={
+                          !ag.runtime_session_status ||
+                          ['CLOSED', 'FAILED', 'TERMINATED', 'CANCELLED'].includes(
+                            String(ag.runtime_session_status).toUpperCase()
+                          )
+                            ? 'IDLE_NO_SESSION'
+                            : ag.runtime_session_status
+                        }
+                      />
                     </div>
                   </button>
                 </li>

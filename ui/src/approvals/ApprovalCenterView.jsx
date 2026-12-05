@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { apiClient } from '../lib/apiClient.js';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
 import { EmptyState, ErrorState, StatusBadge, formatDateTime } from '../components/StateBanner.jsx';
@@ -14,6 +15,25 @@ export function ApprovalCenterView({ routeParams }) {
   const [reasonByApproval, setReasonByApproval] = useState({});
   const [feedback, setFeedback] = useState(null);
   const [error, setError] = useState(null);
+  const [ackAllBusy, setAckAllBusy] = useState(false);
+
+  const unreadNotifications = notifications.filter((n) => !n.read);
+
+  async function handleAckAllNotifications() {
+    if (unreadNotifications.length === 0 || ackAllBusy) return;
+    setError(null);
+    setFeedback(null);
+    setAckAllBusy(true);
+    try {
+      await Promise.all(unreadNotifications.map((n) => apiClient.ackNotification(n.notification_id)));
+      await refreshAll();
+      setFeedback(`Đã đánh dấu đã đọc ${unreadNotifications.length} thông báo.`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setAckAllBusy(false);
+    }
+  }
 
   useEffect(() => {
     const tab = routeParams.get('tab');
@@ -256,7 +276,19 @@ export function ApprovalCenterView({ routeParams }) {
 
       {activeTab === 'notifications' ? (
         <section className="panel" data-component-id="mc.notifications">
-          <h2>Thông báo hệ thống (Read-only Events)</h2>
+          <div className="panel-header">
+            <h2>Thông báo hệ thống (Read-only Events)</h2>
+            {unreadNotifications.length > 0 ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={ackAllBusy}
+                onClick={handleAckAllNotifications}
+              >
+                {ackAllBusy ? 'Đang xử lý...' : `Đánh dấu tất cả đã đọc (${unreadNotifications.length})`}
+              </button>
+            ) : null}
+          </div>
           {notifications.length === 0 ? (
             <EmptyState title="Không có thông báo" />
           ) : (

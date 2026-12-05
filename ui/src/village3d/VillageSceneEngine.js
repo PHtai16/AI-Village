@@ -635,7 +635,7 @@ export class VillageSceneEngine {
     this.lastRenderTime = 0;
     this.lastWallCheckTime = 0;
     this.lastLabelLayoutTime = 0;
-    this.clock = new THREE.Clock();
+    this._lastFrameMs = performance.now();
     this.raycaster = new THREE.Raycaster();
     this.wallRaycaster = new THREE.Raycaster();
     this._tmpProjVec = new THREE.Vector3();
@@ -700,7 +700,7 @@ export class VillageSceneEngine {
 
     this.renderer.setSize(width, height);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.containerEl.innerHTML = '';
     this.containerEl.appendChild(this.renderer.domElement);
@@ -1041,7 +1041,7 @@ export class VillageSceneEngine {
         this.rafId = null;
       }
     } else if (!this.disposed && this.renderer && this.rafId === null) {
-      this.clock.getDelta();
+      this._lastFrameMs = performance.now();
       this._animate();
     }
   }
@@ -1617,7 +1617,9 @@ export class VillageSceneEngine {
     if (now - this.lastRenderTime < minInterval) return;
     this.lastRenderTime = now;
 
-    const delta = Math.min(0.1, this.clock.getDelta());
+    const nowMs = performance.now();
+    const delta = Math.min(0.1, Math.max(0, (nowMs - this._lastFrameMs) / 1000));
+    this._lastFrameMs = nowMs;
 
     if (this.camTween) {
       this.camTween.progress = Math.min(1, this.camTween.progress + delta * 2.5);

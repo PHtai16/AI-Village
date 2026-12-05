@@ -230,25 +230,38 @@ export function MissionControlHome() {
             />
           ) : (
             <ul className="compact-list">
-              {tasks.slice(0, 8).map((t) => (
-                <li key={t.task_id} className="list-row">
-                  <div>
-                    <div className="row-title">
-                      <StatusBadge status={t.status} /> <strong>{t.title}</strong>
+              {[...tasks]
+                .sort(
+                  (a, b) =>
+                    (Date.parse(b.updated_at || b.created_at || '') || 0) -
+                    (Date.parse(a.updated_at || a.created_at || '') || 0)
+                )
+                .slice(0, 8)
+                .map((t) => (
+                  <li key={t.task_id} className="list-row">
+                    <div>
+                      <div className="row-title">
+                        <StatusBadge status={t.status} />
+                        {t.status === 'FAILED' && t.incident_resolved ? (
+                          <span className="muted-text" style={{ fontSize: '0.78rem' }}>
+                            Đã xử lý
+                          </span>
+                        ) : null}{' '}
+                        <strong>{t.title}</strong>
+                      </div>
+                      <div className="muted-text" title={getStatusExplanation(t.status)}>
+                        <span className="mono">{t.task_id}</span> · Ưu tiên {t.priority} · {getStatusExplanation(t.status)}
+                      </div>
                     </div>
-                    <div className="muted-text" title={getStatusExplanation(t.status)}>
-                      <span className="mono">{t.task_id}</span> · Ưu tiên {t.priority} · {getStatusExplanation(t.status)}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => navigateTo(`#/tasks?task=${encodeURIComponent(t.task_id)}`)}
-                  >
-                    Chi tiết
-                  </button>
-                </li>
-              ))}
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => navigateTo(`#/tasks?task=${encodeURIComponent(t.task_id)}`)}
+                    >
+                      Chi tiết
+                    </button>
+                  </li>
+                ))}
             </ul>
           )}
         </section>

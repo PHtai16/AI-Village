@@ -524,3 +524,18 @@ class SQLiteEventJournal:
             with sqlite_connection(self._config) as conn:
                 row = conn.execute("SELECT COUNT(*) FROM events;").fetchone()
                 return int(row[0]) if row is not None else 0
+
+    def get_max_sequence(self) -> int:
+        """Return highest persisted ``sequence_number`` in SQLite ``events`` without mutating read models."""
+        with self._lock:
+            self._ensure_open()
+            shared = self._active_shared_conn()
+            if shared is not None:
+                row = shared.execute("SELECT COALESCE(MAX(sequence_number), 0) FROM events;").fetchone()
+                return int(row[0]) if row is not None else 0
+            if self._memory_conn is not None:
+                row = self._memory_conn.execute("SELECT COALESCE(MAX(sequence_number), 0) FROM events;").fetchone()
+                return int(row[0]) if row is not None else 0
+            with sqlite_connection(self._config) as conn:
+                row = conn.execute("SELECT COALESCE(MAX(sequence_number), 0) FROM events;").fetchone()
+                return int(row[0]) if row is not None else 0

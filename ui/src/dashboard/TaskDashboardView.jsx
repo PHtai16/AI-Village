@@ -103,22 +103,31 @@ export function TaskDashboardView({ routeParams }) {
       const score = (p) => (typeof p === 'number' ? p : rank[String(p || '').toUpperCase()] || 0);
       return [...list].sort((a, b) => score(b.priority) - score(a.priority));
     }
-    return list;
+    return [...list].sort(
+      (a, b) =>
+        (Date.parse(b.updated_at || b.created_at || '') || 0) -
+        (Date.parse(a.updated_at || a.created_at || '') || 0)
+    );
   }, [tasks, projectFilter, statusFilter, taskQuery, taskSort]);
 
   useEffect(() => {
-    if (!selectedTaskId && filteredTasks.length > 0) {
+    if (filteredTasks.length === 0) {
+      if ((statusFilter || projectFilter || taskQuery.trim()) && !routeParams.get('task')) {
+        setSelectedTaskId('');
+        setTaskDetail(null);
+      }
+      return;
+    }
+    if (!selectedTaskId) {
       setSelectedTaskId(filteredTasks[0].task_id);
     } else if (
-      selectedTaskId &&
       statusFilter &&
       !routeParams.get('task') &&
-      filteredTasks.length > 0 &&
       !filteredTasks.some((t) => t.task_id === selectedTaskId)
     ) {
       setSelectedTaskId(filteredTasks[0].task_id);
     }
-  }, [selectedTaskId, filteredTasks, statusFilter, routeParams]);
+  }, [selectedTaskId, filteredTasks, statusFilter, projectFilter, taskQuery, routeParams]);
 
   const loadTaskDetails = useCallback(async () => {
     setLoading(true);
@@ -313,6 +322,17 @@ export function TaskDashboardView({ routeParams }) {
 
       {guardError ? <ErrorState message={guardError} /> : null}
       {transitionMsg ? <div className="state-box state-info">{transitionMsg}</div> : null}
+
+      {!taskDetail &&
+      filteredTasks.length === 0 &&
+      (statusFilter || projectFilter || taskQuery.trim()) &&
+      activeTab !== 'kanban' &&
+      activeTab !== 'scheduler' ? (
+        <EmptyState
+          title="Không có tác vụ phù hợp bộ lọc"
+          description="Hiện không có sự cố hay tác vụ nào khớp điều kiện lọc này."
+        />
+      ) : null}
 
       {/* Visibility of System Status + Root-Cause Diagnostics Strip */}
       {taskDetail ? (

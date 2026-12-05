@@ -75,6 +75,7 @@ def create_realtime_router(
         after_sequence: int = Query(default=0, ge=0),
         task_id: str | None = Query(default=None),
         include_snapshot: bool = Query(default=True),
+        start_from_latest: bool = Query(default=False),
         poll_interval_ms: int = Query(default=250, ge=20, le=5000),
         max_events: int | None = Query(default=None, ge=0, le=1000),
     ) -> StreamingResponse:
@@ -99,9 +100,21 @@ def create_realtime_router(
             emitted_count = 0
             if include_snapshot:
                 snap = _build_snapshot_payload(container, auth, task_id=task_id)
+                if start_from_latest and cursor == 0:
+                    tail_seq = (
+                        container.store.events.get_max_sequence()
+                        if hasattr(container.store.events, "get_max_sequence")
+                        else snap.get("last_sequence", 0)
+                    )
+                    snap["last_sequence"] = max(int(snap.get("last_sequence") or 0), int(tail_seq or 0))
+                    cursor = snap["last_sequence"]
                 yield _format_sse("snapshot", snap, event_id=str(snap["last_sequence"]))
                 if cursor == 0 and max_events == 0:
                     return
+                if max_events == 0:
+                    return
+            elif start_from_latest and cursor == 0 and hasattr(container.store.events, "get_max_sequence"):
+                cursor = int(container.store.events.get_max_sequence() or 0)
 
             idle_ticks = 0
             while True:

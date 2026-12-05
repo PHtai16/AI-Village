@@ -311,7 +311,14 @@ export function WorkspaceView({ routeParams }) {
       {/* Run Switcher Pills */}
       {tasks.length > 0 ? (
         <div className="ws-task-pills" aria-label="Chọn Run đang quan sát">
-          {tasks.slice(0, 8).map((t) => (
+          {[...tasks]
+            .sort(
+              (a, b) =>
+                (Date.parse(b.updated_at || b.created_at || '') || 0) -
+                (Date.parse(a.updated_at || a.created_at || '') || 0)
+            )
+            .slice(0, 8)
+            .map((t) => (
             <button
               key={t.task_id}
               type="button"

@@ -492,6 +492,11 @@ body {
   gap: var(--space-4);
 }
 
+.home-two-col > *,
+.chat-grid > * {
+  min-width: 0;
+}
+
 /* Lists & Selectors */
 .compact-list,
 .timeline-list {
@@ -512,6 +517,18 @@ body {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--surface-panel);
+}
+
+.list-row > :first-child {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.list-row > .row-actions,
+.list-row > button {
+  flex-shrink: 0;
 }
 
 .list-row-protected {
