@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import logging
+import re
 from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -405,7 +406,40 @@ def create_mission_router(
                 auth_context=auth,
                 timestamp=datetime.now(timezone.utc),
             )
-            return get_command_service(c).request_interrupt(cmd).model_dump(mode="json")
+            res_dict = get_command_service(c).request_interrupt(cmd).model_dump(mode="json")
+            if (
+                body.action == "RESUME"
+                and res_dict.get("status") == "CONFIRMED"
+                and body.auto_execute
+                and background_submitter is not None
+            ):
+                t = c.store.tasks.get_task(task_id)
+                if (
+                    t is not None
+                    and t.status in {"ASSIGNED", "RUNNING", "QUEUED"}
+                    and t.active_run_id is None
+                    and not c.coordinator.has_active_run(task_id)
+                ):
+                    resume_req = PipelineExecutionRequest(
+                        task_id=task_id,
+                        prompt=t.description or t.title,
+                        title=t.title,
+                        conversation_id=(
+                            body.conversation_id
+                            or (
+                                t.metadata.get("conversation_id")
+                                if isinstance(t.metadata.get("conversation_id"), str)
+                                else None
+                            )
+                        ),
+                        project_id=t.project_id,
+                        priority=t.priority,
+                        auto_plan=False,
+                        auth_context=auth,
+                        timestamp=datetime.now(timezone.utc),
+                    )
+                    background_submitter(lambda: c.coordinator.execute_pipeline(resume_req))
+            return res_dict
         except Exception as exc:
             raise map_domain_exception(exc) from exc
 
@@ -577,6 +611,315 @@ def create_mission_router(
         c, auth = _ctx(request)
         try:
             return [s.model_dump(mode="json") for s in get_read_service(c).list_skills(auth)]
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.get("/flows")
+    def list_flows(request: Request, q: str | None = Query(default=None)) -> list[dict[str, Any]]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.read", "flows:list")
+            return [f.model_dump(mode="json") for f in c.flow_library.list_flows(query=q)]
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.get("/flows/{flow_id}")
+    def get_flow_detail(flow_id: str, request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.read", f"flows:{flow_id}")
+            return c.flow_library.get_flow(flow_id).model_dump(mode="json")
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/flows", status_code=201)
+    def create_flow(body: dict[str, Any], request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            from core.runtime.flow_library import FlowStepSpec
+
+            get_read_service(c)._authorize_read(auth, "task.create", "flows:create")
+            steps = [FlowStepSpec.model_validate(item) for item in (body.get("steps") or [])]
+            out = c.flow_library.create_flow(
+                name=str(body.get("name") or ""),
+                description=str(body.get("description") or ""),
+                steps=steps,
+                created_by=auth.actor_id,
+                source_task_id=body.get("source_task_id"),
+                activate=bool(body.get("activate", True)),
+            )
+            return out.model_dump(mode="json")
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/tasks/{task_id}/save-flow", status_code=201)
+    def save_task_as_flow(task_id: str, body: dict[str, Any], request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.create", f"task:{task_id}:save_flow", task_id=task_id)
+            task = c.store.tasks.get_task(task_id)
+            if task is None:
+                raise KeyError(f"Task '{task_id}' not found.")
+            plan = c.store.plans.get_active_plan_for_task(task_id)
+            if plan is None:
+                raise ValueError(f"Task '{task_id}' has no active plan to save as a Flow.")
+            team = c.store.teams.get_active_proposal_for_task(task_id)
+            step_agent_map = (
+                {sa.step_id: sa.assigned_agent_id for sa in team.proposal.step_assignments if sa.assigned_agent_id}
+                if team is not None
+                else {}
+            )
+            agent_info: dict[str, tuple[str, list[str]]] = {}
+            for rec in c.agent_registry.list_agents(include_disabled=True):
+                agent_info[rec.agent_id] = (rec.manifest.department, list(rec.manifest.capabilities.skills))
+            out = c.flow_library.save_flow_from_task(
+                task_id=task_id,
+                task_title=task.title,
+                plan_steps=plan.plan.steps,
+                step_agent_map=step_agent_map,
+                agent_info_map=agent_info,
+                name=body.get("name"),
+                description=str(body.get("description") or ""),
+                created_by=auth.actor_id,
+                activate=bool(body.get("activate", True)),
+            )
+            return out.model_dump(mode="json")
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/flows/{flow_id}/versions", status_code=201)
+    def create_flow_draft_version(flow_id: str, body: dict[str, Any], request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            from core.runtime.flow_library import FlowStepSpec
+
+            get_read_service(c)._authorize_read(auth, "task.create", f"flows:{flow_id}:draft")
+            steps = [FlowStepSpec.model_validate(item) for item in (body.get("steps") or [])]
+            out = c.flow_library.create_draft_version(
+                flow_id=flow_id,
+                steps=steps,
+                changelog=str(body.get("changelog") or ""),
+                created_by=auth.actor_id,
+                risk_level=body.get("risk_level", "LOW"),
+                metrics=body.get("metrics"),
+            )
+            return out.model_dump(mode="json")
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/flows/{flow_id}/versions/{version_id}/status")
+    def transition_flow_version(flow_id: str, version_id: str, body: dict[str, Any], request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.create", f"flows:{flow_id}:status")
+            status = body.get("status")
+            if not status:
+                raise HTTPException(status_code=422, detail="status is required")
+            out = c.flow_library.transition_version_status(
+                flow_id=flow_id,
+                version_id=version_id,
+                target_status=str(status),
+                actor_id=auth.actor_id,
+                human_approved=bool(body.get("human_approved", False)),
+            )
+            return out.model_dump(mode="json")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/flows/{flow_id}/rollback")
+    def rollback_flow_version(flow_id: str, body: dict[str, Any], request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.create", f"flows:{flow_id}:rollback")
+            target_version_id = body.get("target_version_id")
+            if not target_version_id:
+                raise HTTPException(status_code=422, detail="target_version_id is required")
+            out = c.flow_library.rollback_version(
+                flow_id=flow_id,
+                target_version_id=str(target_version_id),
+                actor_id=auth.actor_id,
+            )
+            return out.model_dump(mode="json")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/flows/{flow_id}/run", status_code=201)
+    def run_saved_flow(flow_id: str, body: dict[str, Any], request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            from core.runtime.pipeline import PipelineStepInput
+
+            detail = c.flow_library.get_flow(flow_id)
+            ver = detail.active_version or (detail.versions[0] if detail.versions else None)
+            if ver is None:
+                raise ValueError(f"Flow '{flow_id}' has no runnable version.")
+            extra_input = str(body.get("prompt") or "").strip()
+            task_title = str(body.get("title") or "").strip() or f"{detail.flow.name} ({ver.version})"
+            prompt_text = (
+                f"[Flow: {detail.flow.name} v{ver.version}]\n{extra_input or detail.flow.description}"
+            ).strip()
+            execute_mode = str(body.get("execute_mode") or "background")
+            step_inputs: list[PipelineStepInput] = []
+            for st in ver.steps:
+                norm_outputs = [
+                    re.sub(r"workspace/task_[a-z0-9]+/", "workspace/{task_id}/", p)
+                    for p in list(st.expected_outputs)
+                ] or [f"workspace/{{task_id}}/outputs/{st.step_id}.md"]
+                step_inputs.append(
+                    PipelineStepInput(
+                        step_id=st.step_id,
+                        title=st.title,
+                        description=((f"{st.description}\n\n[User Input]: {extra_input}" if extra_input else st.description) or st.title)[:4000],
+                        depends_on=list(st.depends_on),
+                        required_capabilities=list(st.skills) or ["workspace_artifact_authoring"],
+                        expected_outputs=norm_outputs,
+                        allowed_write_paths=list(norm_outputs),
+                        acceptance_criteria=[f"Complete step {st.title}"],
+                        proposed_agent_ids=[st.subagent_id] if st.subagent_id else [],
+                    )
+                )
+            cmd = SubmitTaskCommand(
+                prompt=prompt_text,
+                title=task_title[:200],
+                project_id=body.get("project_id"),
+                auto_plan=False,
+                orchestration_mode="team" if len(step_inputs) > 1 else "fast",
+                auth_context=auth,
+                timestamp=datetime.now(timezone.utc),
+            )
+            if execute_mode == "sync":
+                queued = get_command_service(c).submit_task(cmd.model_copy(update={"execute_immediately": False}))
+                res = c.coordinator.execute_pipeline(
+                    PipelineExecutionRequest(
+                        task_id=queued.task_id,
+                        prompt=prompt_text,
+                        title=task_title[:200],
+                        conversation_id=queued.conversation_id,
+                        project_id=body.get("project_id"),
+                        steps=step_inputs,
+                        auto_plan=False,
+                        orchestration_mode="team" if len(step_inputs) > 1 else "fast",
+                        auth_context=auth,
+                        timestamp=datetime.now(timezone.utc),
+                    )
+                )
+                return res.model_dump(mode="json")
+            queued = get_command_service(c).submit_task(cmd.model_copy(update={"execute_immediately": False}))
+            if execute_mode == "background" and background_submitter is not None:
+                req = PipelineExecutionRequest(
+                    task_id=queued.task_id,
+                    prompt=prompt_text,
+                    title=task_title[:200],
+                    conversation_id=queued.conversation_id,
+                    project_id=body.get("project_id"),
+                    steps=step_inputs,
+                    auto_plan=False,
+                    orchestration_mode="team" if len(step_inputs) > 1 else "fast",
+                    auth_context=auth,
+                    timestamp=datetime.now(timezone.utc),
+                )
+                background_submitter(lambda: c.coordinator.execute_pipeline(req))
+            return queued.model_dump(mode="json")
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.get("/ledgers")
+    def list_learning_ledgers(
+        request: Request,
+        kind: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> list[dict[str, Any]]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.read", "ledgers:list")
+            return [
+                e.model_dump(mode="json")
+                for e in c.flow_library.list_ledger_entries(ledger_kind=kind, limit=limit)  # type: ignore[arg-type]
+            ]
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/ledgers/technical-error", status_code=201)
+    def post_technical_error(body: dict[str, Any], request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.create", "ledgers:technical")
+            out = c.flow_library.record_technical_error(
+                error_tag=str(body.get("error_tag") or ""),
+                where_failed=str(body.get("where_failed") or ""),
+                root_cause=str(body.get("root_cause") or ""),
+                fix_applied=str(body.get("fix_applied") or ""),
+                prevention_rule=str(body.get("prevention_rule") or ""),
+                actor_id=auth.actor_id,
+                task_id=body.get("task_id"),
+                flow_id=body.get("flow_id"),
+                step_id=body.get("step_id"),
+                role_or_skill=str(body.get("role_or_skill") or ""),
+            )
+            return out.model_dump(mode="json")
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/ledgers/quality-feedback", status_code=201)
+    def post_quality_feedback(body: dict[str, Any], request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.create", "ledgers:feedback")
+            out = c.flow_library.record_quality_feedback(
+                error_tag=str(body.get("error_tag") or ""),
+                complaint=str(body.get("complaint") or ""),
+                fix_applied=str(body.get("fix_applied") or ""),
+                actor_id=auth.actor_id,
+                scope=body.get("scope", "skill"),
+                role_or_skill=str(body.get("role_or_skill") or ""),
+                task_id=body.get("task_id"),
+                flow_id=body.get("flow_id"),
+            )
+            return out.model_dump(mode="json")
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.get("/brain/{project_id}")
+    def get_project_brain(project_id: str, request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.read", f"brain:{project_id}")
+            key = f"project_brain:{project_id}"
+            raw = c.store.metadata.get_app_setting(key) or {}
+            val = raw.get("value") if isinstance(raw.get("value"), dict) else {}
+            return {
+                "project_id": project_id,
+                "markdown": val.get("markdown", ""),
+                "updated_by": raw.get("updated_by"),
+                "updated_at": raw.get("updated_at"),
+            }
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.put("/brain/{project_id}")
+    def put_project_brain(project_id: str, body: dict[str, Any], request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.create", f"brain:{project_id}:write")
+            md = str(body.get("markdown") or "")[:32000]
+            ts = datetime.now(timezone.utc)
+            key = f"project_brain:{project_id}"
+            saved = c.store.metadata.upsert_app_setting(
+                key,
+                {"markdown": md},
+                updated_by=auth.actor_id,
+                updated_at=ts,
+            )
+            return {
+                "project_id": project_id,
+                "markdown": saved["value"].get("markdown", md),
+                "updated_by": saved.get("updated_by"),
+                "updated_at": saved.get("updated_at"),
+            }
         except Exception as exc:
             raise map_domain_exception(exc) from exc
 

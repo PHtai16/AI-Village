@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
-import { NAV_GROUPS, NAV_ROUTES, navigateTo } from '../lib/routes.js';
+import { PRIMARY_NAV_ITEMS, navigateTo } from '../lib/routes.js';
 import { CommandPalette } from './CommandPalette.jsx';
 import { GlobalSearchBar } from './GlobalSearchBar.jsx';
 import { LiveOpsStrip } from './LiveOpsStrip.jsx';
@@ -115,48 +115,42 @@ export function AppShell({ activeRoute, children }) {
         </div>
 
         <nav className="mc-nav">
-          {NAV_GROUPS.map((group) => {
-            const groupItems = NAV_ROUTES.filter((r) => r.group === group.id);
-            if (!groupItems.length) return null;
-            return (
-              <div key={group.id} className="nav-group">
-                <div className="nav-group-label">{group.label}</div>
-                {groupItems.map((item) => {
-                  const isActive = activeRoute === item.id;
-                  const badgeCount =
-                    item.id === 'approvals'
-                      ? actionInbox.length
-                      : item.id === 'tasks'
-                      ? (overview?.active_tasks || 0) + incidentCount
-                      : 0;
-                  const pillTone =
-                    item.id === 'approvals' && actionInbox.length > 0
-                      ? 'pill-warn'
-                      : item.id === 'tasks' && incidentCount > 0
-                      ? 'pill-danger'
-                      : '';
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      aria-current={isActive ? 'page' : undefined}
-                      title={item.description}
-                      className={isActive ? 'nav-item active' : 'nav-item'}
-                      onClick={() => {
-                        setMenuOpen(false);
-                        navigateTo(item.path);
-                      }}
-                    >
-                      <span>{item.label}</span>
-                      {badgeCount > 0 ? (
-                        <span className={`count-pill tabular-nums ${pillTone}`}>{badgeCount}</span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            );
-          })}
+          <div className="nav-group">
+            <div className="nav-group-label">Không gian làm việc</div>
+            {PRIMARY_NAV_ITEMS.map((item) => {
+              const isActive = item.matchRoutes.includes(activeRoute);
+              const badgeCount =
+                item.id === 'system'
+                  ? actionInbox.length
+                  : item.id === 'workspace'
+                  ? (overview?.active_tasks || 0) + incidentCount
+                  : 0;
+              const pillTone =
+                item.id === 'system' && actionInbox.length > 0
+                  ? 'pill-warn'
+                  : item.id === 'workspace' && incidentCount > 0
+                  ? 'pill-danger'
+                  : '';
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={isActive ? 'page' : undefined}
+                  title={item.description}
+                  className={isActive ? 'nav-item active' : 'nav-item'}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    navigateTo(item.path);
+                  }}
+                >
+                  <span>{item.label}</span>
+                  {badgeCount > 0 ? (
+                    <span className={`count-pill tabular-nums ${pillTone}`}>{badgeCount}</span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
         </nav>
 
         <div className="mc-sidebar-footer">
@@ -194,9 +188,9 @@ export function AppShell({ activeRoute, children }) {
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              onClick={() => navigateTo(activeRoute === 'village' ? '#/home' : '#/village')}
+              onClick={() => navigateTo(activeRoute === 'village' ? '#/workspace' : '#/village')}
             >
-              {activeRoute === 'village' ? 'Về 2D Mission Control' : 'Mở Làng 3D'}
+              {activeRoute === 'village' ? 'Về Workspace' : 'Mở Làng 3D'}
             </button>
             <NotificationBell />
             <select
@@ -210,13 +204,6 @@ export function AppShell({ activeRoute, children }) {
               <option value="dark">Tối</option>
               <option value="contrast">Tương phản cao</option>
             </select>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => navigateTo('#/resources?tab=settings')}
-            >
-              Cài đặt
-            </button>
           </div>
         </header>
 
@@ -234,7 +221,9 @@ export function AppShell({ activeRoute, children }) {
       </div>
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
-      <VillagePipMinimap />
+      {activeRoute !== 'workspace' && activeRoute !== 'flows' && activeRoute !== 'system' ? (
+        <VillagePipMinimap />
+      ) : null}
 
       {toastInfo ? (
         <div className="global-toast-banner" role="status" aria-live="polite">

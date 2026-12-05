@@ -32,6 +32,7 @@ from core.orchestration.worker_sessions import WorkerSessionLifecycleService
 from core.runtime.application_services import ApplicationCommandService, ApplicationReadService
 from core.runtime.container_contracts import ApplicationConfig, StartupRecoveryReport
 from core.runtime.coordinator import ApplicationCoordinator
+from core.runtime.flow_library import FlowLibraryService
 from core.runtime.process_reconciler import ProcessLearningReconciler
 from core.runtime.recovery import StartupRecoveryService
 from core.runtime.unified_runtime import UnifiedAgentRuntime
@@ -116,6 +117,7 @@ class ApplicationContainer:
     process_service: ProcessDepartmentService
     cleanup_service: PostTaskCleanupService
     skill_service: SkillLifecycleService
+    flow_library: FlowLibraryService
     process_reconciler: ProcessLearningReconciler
     startup_recovery: StartupRecoveryService
     coordinator: ApplicationCoordinator
@@ -440,6 +442,7 @@ def build_application_container(
         improvement_repo=store.process,
         retrospective_repo=store.process,
     )
+    flow_library = FlowLibraryService(store.flows)
     process_service = ProcessDepartmentService(
         permission_manager=permission_manager,
         journal=store.events,
@@ -584,6 +587,7 @@ def build_application_container(
         process_service=process_service,
         cleanup_service=cleanup_service,
         skill_service=skill_service,
+        flow_library=flow_library,
         process_reconciler=process_reconciler,
         startup_recovery=startup_recovery,
         coordinator=coordinator,

@@ -49,7 +49,7 @@ function DrawerPanel({ spec }) {
   }
 }
 
-export function Village3DView({ routeParams }) {
+export function Village3DView({ routeParams, embedded = false }) {
   const {
     overview,
     tasks,
@@ -393,9 +393,20 @@ export function Village3DView({ routeParams }) {
   };
 
   return (
-    <div className="village-shell village-shell-fullbleed" data-component-id="mc.village_3d">
+    <div
+      className={embedded ? 'village-shell village-shell-embedded' : 'village-shell village-shell-fullbleed'}
+      data-component-id="mc.village_3d"
+    >
       {/* Full-bleed 2.5D Architectural Dollhouse Stage or 2D Fallback */}
-      <div className={fallback2D ? 'village-canvas-box village-canvas-fallback-wrap' : 'village-canvas-box village-canvas-fullbleed'}>
+      <div
+        className={
+          fallback2D
+            ? 'village-canvas-box village-canvas-fallback-wrap'
+            : embedded
+              ? 'village-canvas-box village-canvas-embedded'
+              : 'village-canvas-box village-canvas-fullbleed'
+        }
+      >
         {fallback2D ? (
           <Village2DFallbackMap
             worldState={worldState}
@@ -409,29 +420,31 @@ export function Village3DView({ routeParams }) {
         )}
       </div>
 
-      {/* Floating Glass HUD Overlays */}
-      <FloatingHud
-        overview={overview}
-        tasks={tasks}
-        agentsCount={totalAgents}
-        activeMeetingsCount={(worldState.activeMeetings || []).length}
-        connectionState={connectionState}
-        lastSequence={lastSequence}
-        gpuMode={gpuMode}
-        fallback2D={fallback2D}
-        onGpuChange={handleGpuChange}
-        catalogOpen={catalogOpen}
-        drawerOpen={Boolean(drawerObject)}
-        onToggleCatalog={() => setCatalogOpen((prev) => !prev)}
-        onFocusPreset={(preset) => engineRef.current?.focusCamera?.(preset)}
-        onOpenInboxDrawer={handleOpenInboxDrawer}
-        patrolActive={patrolActive}
-        onTogglePatrol={() => {
-          setPatrolStepIndex(0);
-          setManualPatrolActive((prev) => !prev);
-        }}
-        refreshAll={refreshAll}
-      />
+      {/* Floating Glass HUD Overlays (only in standalone fullbleed #/village) */}
+      {!embedded ? (
+        <FloatingHud
+          overview={overview}
+          tasks={tasks}
+          agentsCount={totalAgents}
+          activeMeetingsCount={(worldState.activeMeetings || []).length}
+          connectionState={connectionState}
+          lastSequence={lastSequence}
+          gpuMode={gpuMode}
+          fallback2D={fallback2D}
+          onGpuChange={handleGpuChange}
+          catalogOpen={catalogOpen}
+          drawerOpen={Boolean(drawerObject)}
+          onToggleCatalog={() => setCatalogOpen((prev) => !prev)}
+          onFocusPreset={(preset) => engineRef.current?.focusCamera?.(preset)}
+          onOpenInboxDrawer={handleOpenInboxDrawer}
+          patrolActive={patrolActive}
+          onTogglePatrol={() => {
+            setPatrolStepIndex(0);
+            setManualPatrolActive((prev) => !prev);
+          }}
+          refreshAll={refreshAll}
+        />
+      ) : null}
 
       {webglNotice ? <div className="state-box state-info v25-webgl-notice">{webglNotice}</div> : null}
       {hoverLabel ? <div className="village-hover-badge v25-hover-floating">{hoverLabel}</div> : null}

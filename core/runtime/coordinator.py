@@ -215,6 +215,15 @@ class ApplicationCoordinator:
         self._ts_lock = threading.Lock()
         self._last_ts: datetime | None = None
 
+    def has_active_run(self, task_id: str) -> bool:
+        """Return True when ``task_id`` currently holds an in-flight execution handle."""
+        active_t = self._tasks.get_task(task_id)
+        if active_t is None or not active_t.active_run_id:
+            return False
+        with self._handle_lock:
+            run_map = self._active_handles.get(active_t.active_run_id, {})
+            return any(not h.finished for h in run_map.values())
+
     def _next_ts(self, candidate: datetime | None = None, *, floor: datetime | None = None) -> datetime:
         """Return monotonically non-decreasing UTC-aware datetime safely past ``floor``."""
         base = candidate or datetime.now(timezone.utc)
@@ -2069,11 +2078,17 @@ class ApplicationCoordinator:
                         attempt = attempt_map[step_id]
                         step_cfg = step_input_by_id.get(step_id)
                         agent_id = step_agent_map[step_id]
-                        step_timeout = (
-                            step_cfg.timeout_seconds
-                            if step_cfg is not None and step_cfg.timeout_seconds is not None
-                            else request.timeout_seconds
-                        )
+                        if step_cfg is not None and step_cfg.timeout_seconds is not None:
+                            step_timeout = step_cfg.timeout_seconds
+                        elif "timeout_seconds" in request.model_fields_set:
+                            step_timeout = request.timeout_seconds
+                        else:
+                            manifest_limit = self._worker_sessions.get_agent_timeout_limit(agent_id)
+                            step_timeout = (
+                                min(request.timeout_seconds, manifest_limit)
+                                if manifest_limit is not None
+                                else request.timeout_seconds
+                            )
                         step_ts = self._next_ts()
 
                         handoff_pkgs, acked_handoff_ids = self._run_step_handoffs(
@@ -2240,10 +2255,45 @@ class ApplicationCoordinator:
                             sh.mark_finished()
                         break
 
-                    # Phase 2: Execute EngineAdapters (bounded concurrency=2 when wave has >1 prepared step)
+                    # Phase 2: Execute EngineAdapters (bounded concurrency=2) with background lease heartbeat
                     exec_items = [(i, item[4]) for i, item in enumerate(prepared_batch) if item[4] is not None]
                     raw_exec_map: dict[int, Any] = {}
                     parallel_wave = len(exec_items) > 1
+                    stop_hb = threading.Event()
+                    lease_lock = threading.Lock()
+                    current_lease = [lease]
+                    hb_thread: threading.Thread | None = None
+                    if exec_items and request.lease_ttl_seconds >= 30:
+                        hb_interval = max(5.0, min(60.0, request.lease_ttl_seconds * 0.4))
+
+                        def _heartbeat_loop() -> None:
+                            while not stop_hb.wait(timeout=hb_interval):
+                                with lease_lock:
+                                    cur = current_lease[0]
+                                try:
+                                    renewed = self._scheduler.renew_lease_heartbeat(
+                                        LeaseHeartbeatRequest(
+                                            lease_id=cur.lease_id,
+                                            owner_token=cur.owner_token,
+                                            expected_fencing_token=cur.fencing_token,
+                                            extend_ttl_seconds=request.lease_ttl_seconds,
+                                            timestamp=self._next_ts(),
+                                        ),
+                                        auth_context=request.auth_context,
+                                    )
+                                    with lease_lock:
+                                        current_lease[0] = renewed
+                                except Exception as hb_exc:
+                                    logger.debug("Wave background lease heartbeat stopped for run '%s': %s", pending_run.run_id, hb_exc)
+                                    return
+
+                        hb_thread = threading.Thread(
+                            target=_heartbeat_loop,
+                            name=f"aiv-hb-{pending_run.run_id[:8]}",
+                            daemon=True,
+                        )
+                        hb_thread.start()
+
                     try:
                         if parallel_wave:
                             with ThreadPoolExecutor(max_workers=2, thread_name_prefix="aiv-wave") as wave_pool:
@@ -2264,6 +2314,11 @@ class ApplicationCoordinator:
                                 buffer_events=False,
                             )
                     finally:
+                        stop_hb.set()
+                        if hb_thread is not None:
+                            hb_thread.join(timeout=2.0)
+                        with lease_lock:
+                            lease = current_lease[0]
                         for _, _, _, _, _, _, sh, _, _ in prepared_batch:
                             sh.mark_finished()
                             with self._handle_lock:
@@ -2275,178 +2330,188 @@ class ApplicationCoordinator:
 
                     # Phase 3 (Main Thread): Flush buffered events, finalize sessions, record usage, archive
                     next_queue: list[PlanStepSpec] = []
-                    for batch_idx, (
-                        plan_step,
-                        agent_id,
-                        acked_handoff_ids,
-                        _att_req,
-                        prep,
-                        immediate_out,
-                        _step_handle,
-                        attempt,
-                        att_ts,
-                    ) in enumerate(prepared_batch):
-                        step_id = plan_step.step_id
-                        step_cfg = step_input_by_id.get(step_id)
-                        step_safe_retry = step_cfg.safe_retry if step_cfg is not None else request.safe_retry
-                        outcome = (
-                            self._worker_sessions.finalize_worker_step(prep, raw_exec_map[batch_idx])
-                            if prep is not None
-                            else immediate_out
-                        )
-                        assert outcome is not None
-
-                        usage_ts = self._next_ts(floor=att_ts)
-                        ledger_id = self._record_step_usage_immediately(
-                            task=task,
-                            run=pending_run,
-                            step_id=step_id,
-                            agent_id=agent_id,
-                            session_id=outcome.session_id,
-                            request=request,
-                            outcome=outcome,
-                            attempt=attempt,
-                            timestamp=usage_ts,
-                        )
-                        if ledger_id is not None:
-                            last_ledger_id = ledger_id
-
-                        still_valid, post_code = self._scheduler.validate_lease_fencing(
-                            lease_id=lease.lease_id,
-                            now=self._next_ts(floor=usage_ts),
-                            task_id=task.task_id,
-                            run_id=pending_run.run_id,
-                            owner_token=lease.owner_token,
-                            expected_fencing_token=lease.fencing_token,
-                        )
-                        if not still_valid:
-                            target_task_status = "BLOCKED"
-                            target_run_status = "FAILED"
-                            failure_code = post_code
-                            failure_msg = f"Lease invalidated during step '{step_id}': {post_code}."
-                            break
-
-                        try:
-                            lease = self._scheduler.renew_lease_heartbeat(
-                                LeaseHeartbeatRequest(
-                                    lease_id=lease.lease_id,
-                                    owner_token=lease.owner_token,
-                                    expected_fencing_token=lease.fencing_token,
-                                    extend_ttl_seconds=request.lease_ttl_seconds,
-                                    timestamp=self._next_ts(floor=usage_ts),
-                                ),
-                                auth_context=request.auth_context,
+                    finalized_indices: set[int] = set()
+                    try:
+                        for batch_idx, (
+                            plan_step,
+                            agent_id,
+                            acked_handoff_ids,
+                            _att_req,
+                            prep,
+                            immediate_out,
+                            _step_handle,
+                            attempt,
+                            att_ts,
+                        ) in enumerate(prepared_batch):
+                            step_id = plan_step.step_id
+                            step_cfg = step_input_by_id.get(step_id)
+                            step_safe_retry = step_cfg.safe_retry if step_cfg is not None else request.safe_retry
+                            outcome = (
+                                self._worker_sessions.finalize_worker_step(prep, raw_exec_map[batch_idx])
+                                if prep is not None
+                                else immediate_out
                             )
-                        except Exception as exc:
-                            logger.debug("Lease heartbeat skipped after step '%s': %s", step_id, exc)
+                            finalized_indices.add(batch_idx)
+                            assert outcome is not None
 
-                        suspicious_empty_code: str | None = None
-                        suspicious_empty_msg: str | None = None
-                        effective_max_retries = request.max_retries
-                        if (
-                            outcome.status == "CLOSED"
-                            and outcome.engine_result
-                            and outcome.engine_result.status == "SUCCEEDED"
-                        ):
-                            denied_actions = self._extract_denied_actions_count(outcome.engine_result)
-                            has_deliverable = self._has_step_deliverable_content(
+                            usage_ts = self._next_ts(floor=att_ts)
+                            ledger_id = self._record_step_usage_immediately(
                                 task=task,
-                                step=plan_step,
-                                outcome=outcome,
-                            )
-                            tok_out = (
-                                outcome.engine_result.telemetry.output_tokens
-                                if outcome.engine_result.telemetry is not None
-                                else None
-                            )
-                            suspicious_empty = (not has_deliverable) and (
-                                denied_actions > 0
-                                or outcome.engine_result.provider_id == "antigravity"
-                                or bool(outcome.engine_result.observed_tool_names)
-                                or (isinstance(tok_out, int) and tok_out > 0)
-                            )
-                            if not suspicious_empty:
-                                art_ids = self._archive_step_deliverables(
-                                    task=task,
-                                    run=pending_run,
-                                    step=plan_step,
-                                    agent_id=agent_id,
-                                    outcome=outcome,
-                                    request=request,
-                                    timestamp=self._next_ts(floor=usage_ts),
-                                )
-                                for aid in art_ids:
-                                    produced_artifacts.append((aid, agent_id))
-                                if outcome.engine_result.response_text:
-                                    last_response_text = outcome.engine_result.response_text
-                                assert outcome.session_id is not None
-                                step_producers[step_id] = (agent_id, outcome.session_id, art_ids)
-                                completed_step_ids.add(step_id)
-                                step_summaries.append(
-                                    PipelineStepSummary(
-                                        step_id=step_id,
-                                        agent_id=agent_id,
-                                        session_id=outcome.session_id,
-                                        outcome_status=outcome.status,
-                                        artifact_ids=art_ids,
-                                        ledger_entry_id=ledger_id,
-                                        handoff_ids=acked_handoff_ids,
-                                    )
-                                )
-                                continue
-                            suspicious_empty_code = (
-                                "PROVIDER_ACTION_DENIED" if denied_actions > 0 else "EMPTY_STEP_DELIVERABLE"
-                            )
-                            suspicious_empty_msg = (
-                                f"Worker step '{step_id}' aborted with empty output after {denied_actions} denied tool/shell action(s)."
-                                if denied_actions > 0
-                                else f"Worker step '{step_id}' returned no deliverable text or disk artifact."
-                            )
-                            effective_max_retries = max(1, request.max_retries)
-                            retry_notes_by_step[step_id] = (
-                                "RETRY DIRECTIVE: Previous attempt aborted empty after calling a denied tool/shell command. "
-                                "Do NOT call ANY tools (no run_command, no shell, no edits). Output complete Vietnamese Markdown as plain text ONLY."
-                            )
-
-                        eng_err_code = suspicious_empty_code or outcome.error_code or (
-                            outcome.engine_result.error.error_code
-                            if outcome.engine_result and outcome.engine_result.error
-                            else (f"ENGINE_{outcome.engine_result.status}" if outcome.engine_result else "ENGINE_FAILED")
-                        )
-                        eng_err_msg = suspicious_empty_msg or outcome.error_message or (
-                            outcome.engine_result.error.message
-                            if outcome.engine_result and outcome.engine_result.error
-                            else f"Worker step '{step_id}' ended with '{outcome.status}'."
-                        )
-                        cls_res = classify_runtime_error(
-                            error_code=eng_err_code,
-                            message=eng_err_msg,
-                            retry_count=attempt,
-                            max_retries=effective_max_retries,
-                            safe_retry=step_safe_retry,
-                        )
-                        step_summaries.append(
-                            PipelineStepSummary(
+                                run=pending_run,
                                 step_id=step_id,
                                 agent_id=agent_id,
                                 session_id=outcome.session_id,
-                                outcome_status=outcome.status,
-                                ledger_entry_id=ledger_id,
-                                handoff_ids=acked_handoff_ids,
-                                error_code=cls_res.error_code,
-                                safe_error_message=cls_res.safe_message,
+                                request=request,
+                                outcome=outcome,
+                                attempt=attempt,
+                                timestamp=usage_ts,
                             )
-                        )
-                        if cls_res.retryable and attempt < effective_max_retries:
-                            attempt_map[step_id] = attempt + 1
-                            next_queue.append(plan_step)
-                        else:
-                            target_task_status = cls_res.target_task_status
-                            target_run_status = cls_res.target_run_status
-                            failure_code = cls_res.error_code
-                            failure_msg = cls_res.safe_message
-                            failure_retryable = False
-                            break
+                            if ledger_id is not None:
+                                last_ledger_id = ledger_id
+
+                            still_valid, post_code = self._scheduler.validate_lease_fencing(
+                                lease_id=lease.lease_id,
+                                now=self._next_ts(floor=usage_ts),
+                                task_id=task.task_id,
+                                run_id=pending_run.run_id,
+                                owner_token=lease.owner_token,
+                                expected_fencing_token=lease.fencing_token,
+                            )
+                            if not still_valid:
+                                target_task_status = "BLOCKED"
+                                target_run_status = "FAILED"
+                                failure_code = post_code
+                                failure_msg = f"Lease invalidated during step '{step_id}': {post_code}."
+                                break
+
+                            try:
+                                lease = self._scheduler.renew_lease_heartbeat(
+                                    LeaseHeartbeatRequest(
+                                        lease_id=lease.lease_id,
+                                        owner_token=lease.owner_token,
+                                        expected_fencing_token=lease.fencing_token,
+                                        extend_ttl_seconds=request.lease_ttl_seconds,
+                                        timestamp=self._next_ts(floor=usage_ts),
+                                    ),
+                                    auth_context=request.auth_context,
+                                )
+                            except Exception as exc:
+                                logger.debug("Lease heartbeat skipped after step '%s': %s", step_id, exc)
+
+                            suspicious_empty_code: str | None = None
+                            suspicious_empty_msg: str | None = None
+                            effective_max_retries = request.max_retries
+                            if (
+                                outcome.status == "CLOSED"
+                                and outcome.engine_result
+                                and outcome.engine_result.status == "SUCCEEDED"
+                            ):
+                                denied_actions = self._extract_denied_actions_count(outcome.engine_result)
+                                has_deliverable = self._has_step_deliverable_content(
+                                    task=task,
+                                    step=plan_step,
+                                    outcome=outcome,
+                                )
+                                tok_out = (
+                                    outcome.engine_result.telemetry.output_tokens
+                                    if outcome.engine_result.telemetry is not None
+                                    else None
+                                )
+                                suspicious_empty = (not has_deliverable) and (
+                                    denied_actions > 0
+                                    or outcome.engine_result.provider_id == "antigravity"
+                                    or bool(outcome.engine_result.observed_tool_names)
+                                    or (isinstance(tok_out, int) and tok_out > 0)
+                                )
+                                if not suspicious_empty:
+                                    art_ids = self._archive_step_deliverables(
+                                        task=task,
+                                        run=pending_run,
+                                        step=plan_step,
+                                        agent_id=agent_id,
+                                        outcome=outcome,
+                                        request=request,
+                                        timestamp=self._next_ts(floor=usage_ts),
+                                    )
+                                    for aid in art_ids:
+                                        produced_artifacts.append((aid, agent_id))
+                                    if outcome.engine_result.response_text:
+                                        last_response_text = outcome.engine_result.response_text
+                                    assert outcome.session_id is not None
+                                    step_producers[step_id] = (agent_id, outcome.session_id, art_ids)
+                                    completed_step_ids.add(step_id)
+                                    step_summaries.append(
+                                        PipelineStepSummary(
+                                            step_id=step_id,
+                                            agent_id=agent_id,
+                                            session_id=outcome.session_id,
+                                            outcome_status=outcome.status,
+                                            artifact_ids=art_ids,
+                                            ledger_entry_id=ledger_id,
+                                            handoff_ids=acked_handoff_ids,
+                                        )
+                                    )
+                                    continue
+                                suspicious_empty_code = (
+                                    "PROVIDER_ACTION_DENIED" if denied_actions > 0 else "EMPTY_STEP_DELIVERABLE"
+                                )
+                                suspicious_empty_msg = (
+                                    f"Worker step '{step_id}' aborted with empty output after {denied_actions} denied tool/shell action(s)."
+                                    if denied_actions > 0
+                                    else f"Worker step '{step_id}' returned no deliverable text or disk artifact."
+                                )
+                                effective_max_retries = max(1, request.max_retries)
+                                retry_notes_by_step[step_id] = (
+                                    "RETRY DIRECTIVE: Previous attempt aborted empty after calling a denied tool/shell command. "
+                                    "Do NOT call ANY tools (no run_command, no shell, no edits). Output complete Vietnamese Markdown as plain text ONLY."
+                                )
+
+                            eng_err_code = suspicious_empty_code or outcome.error_code or (
+                                outcome.engine_result.error.error_code
+                                if outcome.engine_result and outcome.engine_result.error
+                                else (f"ENGINE_{outcome.engine_result.status}" if outcome.engine_result else "ENGINE_FAILED")
+                            )
+                            eng_err_msg = suspicious_empty_msg or outcome.error_message or (
+                                outcome.engine_result.error.message
+                                if outcome.engine_result and outcome.engine_result.error
+                                else f"Worker step '{step_id}' ended with '{outcome.status}'."
+                            )
+                            cls_res = classify_runtime_error(
+                                error_code=eng_err_code,
+                                message=eng_err_msg,
+                                retry_count=attempt,
+                                max_retries=effective_max_retries,
+                                safe_retry=step_safe_retry,
+                            )
+                            step_summaries.append(
+                                PipelineStepSummary(
+                                    step_id=step_id,
+                                    agent_id=agent_id,
+                                    session_id=outcome.session_id,
+                                    outcome_status=outcome.status,
+                                    ledger_entry_id=ledger_id,
+                                    handoff_ids=acked_handoff_ids,
+                                    error_code=cls_res.error_code,
+                                    safe_error_message=cls_res.safe_message,
+                                )
+                            )
+                            if cls_res.retryable and attempt < effective_max_retries:
+                                attempt_map[step_id] = attempt + 1
+                                next_queue.append(plan_step)
+                            else:
+                                target_task_status = cls_res.target_task_status
+                                target_run_status = cls_res.target_run_status
+                                failure_code = cls_res.error_code
+                                failure_msg = cls_res.safe_message
+                                failure_retryable = False
+                                break
+                    finally:
+                        for rem_idx, (_, _, _, _, rem_prep, _, _, _, _) in enumerate(prepared_batch):
+                            if rem_prep is not None and rem_idx not in finalized_indices and rem_idx in raw_exec_map:
+                                try:
+                                    self._worker_sessions.finalize_worker_step(rem_prep, raw_exec_map[rem_idx])
+                                except Exception as fin_exc:
+                                    logger.debug("Cleanup finalize skipped for wave item %s: %s", rem_idx, fin_exc)
 
                     wave_queue = next_queue
         finally:
@@ -2890,6 +2955,29 @@ class ApplicationCoordinator:
         """Resume a BLOCKED Task back to RUNNING/ASSIGNED/QUEUED and resolve the interrupt incident."""
         stored_task = self._tasks.get_stored_task(task_id)
         assert stored_task is not None
+        if stored_task.task.status == "ASSIGNED" and stored_task.task.active_run_id is None:
+            res_ts = self._next_ts(floor=timestamp)
+            self._interrupts.resolve_interrupt(
+                InterruptResolveRequest(
+                    incident_id=incident.incident_id,
+                    expected_record_version=incident.record_version,
+                    outcome="APPROVED_PROCEED",
+                    resolution_note=f"Re-armed ASSIGNED task: {request.reason}",
+                    timestamp=self._next_ts(floor=res_ts),
+                ),
+                auth_context=request.auth_context,
+            )
+            return InterruptCommandResult(
+                interrupt_id=incident.interrupt_id,
+                incident_id=incident.incident_id,
+                action="RESUME",
+                status="CONFIRMED",
+                task_id=task_id,
+                run_id=None,
+                task_status=stored_task.task.status,
+                run_status=None,
+                message=f"Task '{task_id}' re-armed from ASSIGNED for execution.",
+            )
         if stored_task.task.status != "BLOCKED":
             return InterruptCommandResult(
                 interrupt_id=incident.interrupt_id,

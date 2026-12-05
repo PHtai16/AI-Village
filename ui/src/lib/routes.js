@@ -1,22 +1,49 @@
+export const PRIMARY_NAV_ITEMS = [
+  {
+    id: 'workspace',
+    path: '#/workspace',
+    label: 'Workspace',
+    description: 'Giao việc cho Master và theo dõi toàn bộ quá trình Role -> Subagent -> Skill realtime',
+    matchRoutes: ['workspace', 'home', 'chat', 'tasks', 'village'],
+  },
+  {
+    id: 'flows',
+    path: '#/flows',
+    label: 'Flow Library',
+    description: 'Lưu, tìm kiếm, chạy lại, cải tiến có phiên bản và rollback quy trình',
+    matchRoutes: ['flows', 'skills'],
+  },
+  {
+    id: 'system',
+    path: '#/system',
+    label: 'System',
+    description: 'Role -> Subagent -> Skill, Bộ não dự án, Phê duyệt, Vault QA, Tài nguyên và Cài đặt',
+    matchRoutes: ['system', 'agents', 'approvals', 'vault', 'meetings', 'resources'],
+  },
+];
+
 export const NAV_GROUPS = [
-  { id: 'operations', label: 'Điều hành' },
-  { id: 'control', label: 'Kiểm soát & Sự cố' },
-  { id: 'team', label: 'Nhân sự & Tri thức' },
-  { id: 'system', label: 'Hệ thống' },
+  { id: 'main', label: 'Không gian làm việc' },
 ];
 
 export const NAV_ROUTES = [
-  { id: 'home', path: '#/home', label: 'Tổng quan', icon: 'home', group: 'operations', description: 'Bảng điều phối nhanh, việc cần duyệt và dòng sự kiện' },
-  { id: 'chat', path: '#/chat', label: 'Chat Master', icon: 'chat', group: 'operations', description: 'Giao việc cho Master, theo dõi checklist và can thiệp tức thời' },
-  { id: 'tasks', path: '#/tasks', label: 'Công việc & Kanban', icon: 'tasks', group: 'operations', description: 'Chẩn đoán lỗi Run, Checklist bước thật, Timing và Nhật ký sự kiện' },
-  { id: 'village', path: '#/village', label: 'Làng Văn phòng 3D', icon: 'village', group: 'operations', description: 'Không gian trực quan 3D phản chiếu trạng thái thật' },
-  { id: 'approvals', path: '#/approvals', label: 'Action Inbox & Duyệt', icon: 'approvals', group: 'control', description: 'Phê duyệt hành động nhạy cảm và phân loại thông báo' },
-  { id: 'vault', path: '#/vault', label: 'Kho Vault & QA', icon: 'vault', group: 'control', description: 'Kiểm định SHA-256, đối chiếu phiên bản và khôi phục tệp' },
-  { id: 'agents', path: '#/agents', label: 'Nhân sự & Phòng ban', icon: 'agents', group: 'team', description: 'Hồ sơ Agent tĩnh và trạng thái phiên Runtime thực tế' },
-  { id: 'meetings', path: '#/meetings', label: 'Phòng họp', icon: 'meetings', group: 'team', description: 'Biên bản họp đa Agent, phản biện và quyết định Master' },
-  { id: 'skills', path: '#/skills', label: 'Kỹ năng', icon: 'skills', group: 'team', description: 'Thư viện kỹ năng tự học Phương án C và benchmark QA' },
-  { id: 'resources', path: '#/resources', label: 'Tài nguyên & Kết nối', icon: 'resources', group: 'system', description: 'Đo lường token, chi phí Provider, BYOK và Governance' },
+  { id: 'workspace', path: '#/workspace', label: 'Workspace', icon: 'home', group: 'main', description: 'Không gian điều phối Multi-Agent trực tiếp và 2.5D' },
+  { id: 'flows', path: '#/flows', label: 'Flow Library', icon: 'skills', group: 'main', description: 'Thư viện quy trình tái sử dụng có phiên bản và sổ kinh nghiệm' },
+  { id: 'system', path: '#/system', label: 'System', icon: 'resources', group: 'main', description: 'Nhân sự 3 tầng, Bộ não dự án, Phê duyệt, Vault QA và Tài nguyên' },
 ];
+
+const EXTRA_ROUTE_META = {
+  home: { id: 'home', path: '#/home', label: 'Tổng quan', description: 'Bảng điều phối nhanh, việc cần duyệt và dòng sự kiện' },
+  chat: { id: 'chat', path: '#/chat', label: 'Chat Master', description: 'Giao việc cho Master, theo dõi checklist và can thiệp tức thời' },
+  tasks: { id: 'tasks', path: '#/tasks', label: 'Công việc & Kanban', description: 'Chẩn đoán lỗi Run, Checklist bước thật, Timing và Nhật ký sự kiện' },
+  village: { id: 'village', path: '#/village', label: 'Làng Văn phòng 3D', description: 'Không gian trực quan 2.5D phản chiếu trạng thái thật' },
+  approvals: { id: 'approvals', path: '#/approvals', label: 'Action Inbox & Duyệt', description: 'Phê duyệt hành động nhạy cảm và phân loại thông báo' },
+  vault: { id: 'vault', path: '#/vault', label: 'Kho Vault & QA', description: 'Kiểm định SHA-256, đối chiếu phiên bản và khôi phục tệp' },
+  agents: { id: 'agents', path: '#/agents', label: 'Nhân sự & Phòng ban', description: 'Hồ sơ Agent tĩnh và trạng thái phiên Runtime thực tế' },
+  meetings: { id: 'meetings', path: '#/meetings', label: 'Phòng họp', description: 'Biên bản họp đa Agent, phản biện và quyết định Master' },
+  skills: { id: 'skills', path: '#/skills', label: 'Kỹ năng', description: 'Thư viện kỹ năng tự học và benchmark QA' },
+  resources: { id: 'resources', path: '#/resources', label: 'Tài nguyên & Kết nối', description: 'Đo lường token, chi phí Provider, BYOK và Governance' },
+};
 
 export const MISSION_CONTROL_COMPONENT_MAP = {
   'mc.task_checklist': '#/tasks?tab=checklist',
@@ -41,13 +68,13 @@ export const MISSION_CONTROL_COMPONENT_MAP = {
 };
 
 export function getRouteMeta(routeId) {
-  return NAV_ROUTES.find((r) => r.id === routeId) || NAV_ROUTES[0];
+  return NAV_ROUTES.find((r) => r.id === routeId) || EXTRA_ROUTE_META[routeId] || NAV_ROUTES[0];
 }
 
 export function parseHashRoute(hashValue) {
-  const raw = (hashValue || '#/home').replace(/^#/, '');
+  const raw = (hashValue || '#/workspace').replace(/^#/, '');
   const [pathPart, queryPart] = raw.split('?');
-  const cleaned = pathPart.replace(/^\/+/, '') || 'home';
+  const cleaned = pathPart.replace(/^\/+/, '') || 'workspace';
   const params = new URLSearchParams(queryPart || '');
   return {
     route: cleaned,

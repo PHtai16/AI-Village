@@ -108,6 +108,7 @@ class InterruptTaskHttpRequest(BaseModel):
     approval_id: str | None = None
     target_agent_id: AgentId | None = None
     idempotency_key: str | None = None
+    auto_execute: bool = True
 
     @field_validator("reason")
     @classmethod

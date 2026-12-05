@@ -171,17 +171,28 @@ class AntigravitySkillBridge:
         projected: list[str] = []
         for skill_name, src_dir in binding.resolved_skill_dirs.items():
             dest_dir = skills_dir / skill_name
-            if not dest_dir.exists():
-                try:
-                    shutil.copytree(src_dir, dest_dir, dirs_exist_ok=True)
-                except OSError as exc:
-                    logger.warning(
-                        "Skipping skill projection '%s' into %s: %s",
-                        skill_name,
+            skill_md = src_dir / "SKILL.md"
+            try:
+                if skill_md.is_file():
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    dest_skill_md = dest_dir / "SKILL.md"
+                    if not dest_skill_md.exists():
+                        shutil.copy2(skill_md, dest_skill_md)
+                elif not dest_dir.exists():
+                    shutil.copytree(
+                        src_dir,
                         dest_dir,
-                        exc,
+                        dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tests", ".git"),
                     )
-                    continue
+            except OSError as exc:
+                logger.warning(
+                    "Skipping skill projection '%s' into %s: %s",
+                    skill_name,
+                    dest_dir,
+                    exc,
+                )
+                continue
             projected.append(skill_name)
 
         merged_rules: list[str] = []

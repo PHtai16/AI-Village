@@ -8,10 +8,13 @@ import { MissionControlHome } from './dashboard/MissionControlHome.jsx';
 import { ResourceAndSettingsView } from './dashboard/ResourceAndSettingsView.jsx';
 import { SkillLibraryView } from './dashboard/SkillLibraryView.jsx';
 import { TaskDashboardView } from './dashboard/TaskDashboardView.jsx';
+import { FlowLibraryView } from './flows/FlowLibraryView.jsx';
 import { MissionControlProvider } from './lib/missionControlStore.jsx';
 import { parseHashRoute } from './lib/routes.js';
 import { MeetingRoomView } from './meetings/MeetingRoomView.jsx';
+import { SystemHubView } from './system/SystemHubView.jsx';
 import { VaultView } from './vault/VaultView.jsx';
+import { WorkspaceView } from './workspace/WorkspaceView.jsx';
 
 const loadVillage3D = () =>
   import('./village3d/Village3DView.jsx').then((m) => ({ default: m.Village3DView }));
@@ -47,8 +50,14 @@ function ActivePage({ route, params }) {
     case 'skills':
       return <SkillLibraryView />;
     case 'home':
-    default:
       return <MissionControlHome />;
+    case 'flows':
+      return <FlowLibraryView routeParams={params} />;
+    case 'system':
+      return <SystemHubView routeParams={params} />;
+    case 'workspace':
+    default:
+      return <WorkspaceView routeParams={params} />;
   }
 }
 
@@ -57,7 +66,7 @@ export default function App() {
 
   useEffect(() => {
     if (!window.location.hash) {
-      window.location.hash = '#/village';
+      window.location.hash = '#/workspace';
     }
     const onHash = () => setLoc(parseHashRoute(window.location.hash));
     window.addEventListener('hashchange', onHash);

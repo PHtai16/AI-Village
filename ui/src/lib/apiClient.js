@@ -143,4 +143,53 @@ export const apiClient = {
     }),
   bulkTrashAction: (payload) =>
     requestJson('/api/v1/trash/bulk-trash', { method: 'POST', body: JSON.stringify(payload) }),
+  listFlows: (q = '') =>
+    requestJson(`/api/v1/flows${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  getFlowDetail: (flowId) => requestJson(`/api/v1/flows/${encodeURIComponent(flowId)}`),
+  createFlow: (payload) =>
+    requestJson('/api/v1/flows', { method: 'POST', body: JSON.stringify(payload) }),
+  saveTaskAsFlow: (taskId, payload = {}) =>
+    requestJson(`/api/v1/tasks/${encodeURIComponent(taskId)}/save-flow`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  createFlowDraftVersion: (flowId, payload) =>
+    requestJson(`/api/v1/flows/${encodeURIComponent(flowId)}/versions`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  transitionFlowVersion: (flowId, versionId, payload) =>
+    requestJson(
+      `/api/v1/flows/${encodeURIComponent(flowId)}/versions/${encodeURIComponent(versionId)}/status`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  rollbackFlowVersion: (flowId, targetVersionId) =>
+    requestJson(`/api/v1/flows/${encodeURIComponent(flowId)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ target_version_id: targetVersionId }),
+    }),
+  runFlow: (flowId, payload = {}) =>
+    requestJson(`/api/v1/flows/${encodeURIComponent(flowId)}/run`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listLedgers: (kind = '') =>
+    requestJson(`/api/v1/ledgers${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`),
+  recordTechnicalError: (payload) =>
+    requestJson('/api/v1/ledgers/technical-error', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  recordQualityFeedback: (payload) =>
+    requestJson('/api/v1/ledgers/quality-feedback', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getProjectBrain: (projectId = 'default') =>
+    requestJson(`/api/v1/brain/${encodeURIComponent(projectId)}`),
+  saveProjectBrain: (projectId = 'default', markdown = '') =>
+    requestJson(`/api/v1/brain/${encodeURIComponent(projectId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ markdown }),
+    }),
 };

@@ -2600,3 +2600,530 @@ textarea {
     z-index: 56;
   }
 }
+
+/* =====================================================================
+   AI-Village Simplified Workspace, Flow Library & System Hub (3-Zone UX)
+   ===================================================================== */
+.ws-shell {
+  gap: 1rem;
+}
+
+.ws-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+}
+
+.ws-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.ws-mode-switch,
+.sys-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.btn-xs {
+  padding: 0.22rem 0.52rem;
+  font-size: 0.76rem;
+  min-height: 28px;
+}
+
+.ws-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.ws-composer-label {
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--ink-accent);
+}
+
+.ws-composer-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.ws-prompt-input,
+.input-field {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--surface-elevated, var(--surface-panel));
+  color: var(--ink-primary);
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  padding: 0.55rem 0.75rem;
+  font: inherit;
+}
+
+.ws-prompt-input {
+  resize: vertical;
+  min-height: 64px;
+}
+
+.ws-composer-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.ws-composer-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.ws-check,
+.ws-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.84rem;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.ws-task-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.ws-task-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.32rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background: var(--surface-panel);
+  color: var(--ink-primary);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.ws-task-pill.active {
+  border-color: var(--ink-accent);
+  background: var(--surface-accent-tint);
+  font-weight: 600;
+}
+
+.ws-split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.ws-single-area {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.ws-flow-lane,
+.ws-25d-embed {
+  min-width: 0;
+}
+
+.ws-master-card {
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  padding: 0.85rem 1rem;
+  background: var(--surface-accent-tint);
+  margin-bottom: 0.75rem;
+}
+
+.ws-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.ws-master-name {
+  margin-left: 0.5rem;
+}
+
+.ws-task-brief {
+  margin: 0.45rem 0 0;
+  font-weight: 600;
+}
+
+.ws-steps-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.ws-handoff-arrow {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink-accent);
+  padding: 0.15rem 0.55rem;
+}
+
+.ws-step-card {
+  border: 1px solid var(--border-default);
+  border-left: 4px solid var(--border-default);
+  border-radius: 10px;
+  padding: 0.8rem 0.95rem;
+  background: var(--surface-panel);
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+
+.ws-step-card:hover {
+  border-color: var(--ink-accent);
+  transform: translateY(-1px);
+}
+
+.ws-step-card.tone-completed,
+.ws-step-card.tone-done {
+  border-left-color: #10b981;
+}
+
+.ws-step-card.tone-running,
+.ws-step-card.tone-in_progress {
+  border-left-color: #3b82f6;
+}
+
+.ws-step-card.tone-failed,
+.ws-step-card.tone-blocked {
+  border-left-color: #ef4444;
+}
+
+.ws-role-label {
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-accent);
+}
+
+.ws-step-card h3 {
+  margin: 0.15rem 0 0;
+  font-size: 0.98rem;
+}
+
+.ws-step-title {
+  margin-top: 0.35rem;
+  font-weight: 600;
+}
+
+.ws-skill-chips,
+.ws-skill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.45rem;
+}
+
+.ws-skill-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.16rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--surface-accent-tint);
+  color: var(--ink-accent);
+  border: 1px solid var(--border-subtle);
+}
+
+.ws-inline-preview,
+.ws-final-answer {
+  margin: 0.55rem 0 0;
+  padding: 0.65rem 0.8rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-elevated, var(--surface-panel));
+  font-family: inherit;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.ws-final-card {
+  margin-top: 0.85rem;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  padding: 0.9rem 1rem;
+  background: var(--surface-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.ws-save-flow-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.ws-mini-input {
+  min-width: 170px;
+  padding: 0.3rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  background: var(--surface-elevated, var(--surface-panel));
+  color: var(--ink-primary);
+  font-size: 0.82rem;
+}
+
+.ws-deliverable-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.village-shell-embedded {
+  position: relative;
+  width: 100%;
+  height: 560px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+}
+
+.village-canvas-embedded {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #f6efe4;
+}
+
+.v25-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(15, 23, 42, 0.35);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ws-inspector-box {
+  width: min(520px, 100vw);
+  height: 100vh;
+  margin: 0;
+  border-radius: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+/* Flow Library & Ledgers */
+.fl-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.fl-pane-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.fl-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin-top: 0.65rem;
+  padding: 0.75rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-elevated, var(--surface-panel));
+}
+
+.fl-inline-row {
+  display: flex;
+  gap: 0.55rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.fl-card-list,
+.fl-steps,
+.fl-versions,
+.fl-ledger-items {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin-top: 0.75rem;
+}
+
+.fl-card {
+  width: 100%;
+  text-align: left;
+  padding: 0.75rem 0.85rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-default);
+  background: var(--surface-panel);
+  color: var(--ink-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.fl-card.is-active {
+  border-color: var(--ink-accent);
+  background: var(--surface-accent-tint);
+}
+
+.fl-card-top,
+.fl-card-meta,
+.fl-detail-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.fl-rerun-bar {
+  display: flex;
+  gap: 0.55rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 0.8rem 0;
+}
+
+.fl-rerun-bar .input-field {
+  flex: 1 1 260px;
+}
+
+.fl-section {
+  margin-top: 1rem;
+}
+
+.fl-step-row,
+.fl-ver-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+}
+
+.fl-step-row {
+  justify-content: flex-start;
+}
+
+.fl-ver-row.is-current {
+  border-color: var(--ink-accent);
+  background: var(--surface-accent-tint);
+}
+
+.fl-ver-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.fl-ledgers-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.fl-ledger-list-panel {
+  grid-column: 1 / -1;
+}
+
+.fl-auto-rule-box,
+.fl-promoted-rule {
+  margin-top: 0.65rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 8px;
+  border: 1px solid #f59e0b;
+  background: var(--surface-warn-soft);
+  font-size: 0.85rem;
+}
+
+.fl-notice {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.65rem 0.9rem;
+}
+
+.fl-notice-ok {
+  border-color: #10b981;
+}
+
+.fl-notice-err {
+  border-color: #ef4444;
+}
+
+/* System Hub */
+.sys-role-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 1rem;
+}
+
+.sys-subagent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin-top: 0.65rem;
+}
+
+.sys-subagent-row {
+  padding: 0.65rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-elevated, var(--surface-panel));
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.sys-model-badge {
+  font-size: 0.8rem;
+  color: var(--ink-primary);
+}
+
+.sys-brain-editor {
+  min-height: 260px;
+  line-height: 1.5;
+}
+
+@media (max-width: 960px) {
+  .ws-split-grid,
+  .fl-grid,
+  .fl-ledgers-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

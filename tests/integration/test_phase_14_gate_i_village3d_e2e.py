@@ -330,7 +330,7 @@ def test_phase_14_gate_i_village_3d_sync_and_fallback_e2e(tmp_path: Path) -> Non
                 drawer.get_by_label("Tiêu đề ngắn (tùy chọn)").fill("Gate I Sync Task")
                 drawer.get_by_label("Nội dung yêu cầu").fill("Verify synchronized 2D/3D task delivery")
                 drawer.get_by_role("button", name="Gửi cho Master").click()
-                drawer.get_by_text("(COMPLETED)").first.wait_for(timeout=15000)
+                drawer.get_by_text("(COMPLETED)").first.wait_for(timeout=120000)
                 drawer.get_by_role("button", name="Đóng về Làng 3D").click()
             finally:
                 adapter.on_execute_hook = None

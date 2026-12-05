@@ -635,6 +635,12 @@ class ApplicationReadService:
         if self._tasks.get_task(task_id) is None:
             raise KeyError(f"Task '{task_id}' not found.")
         items = self._metadata.list_checklist_items(task_id)
+        agent_meta: dict[str, tuple[str, list[str]]] = {}
+        try:
+            for rec in self._agents.list_agents(include_disabled=True):
+                agent_meta[rec.agent_id] = (rec.manifest.department, list(rec.manifest.capabilities.skills))
+        except Exception:
+            agent_meta = {}
         completed = sum(1 for item in items if item.status == "COMPLETED")
         return TaskChecklistDTO(
             task_id=task_id,
@@ -647,6 +653,8 @@ class ApplicationReadService:
                     title=redact_secrets(item.title),
                     description=redact_secrets(item.description) if item.description else None,
                     assigned_agent_id=item.assigned_agent_id,
+                    department=agent_meta.get(item.assigned_agent_id or "", (None, []))[0],
+                    agent_skills=list(agent_meta.get(item.assigned_agent_id or "", (None, []))[1]),
                     status=item.status,
                     order_index=item.order,
                     evidence_reference=item.evidence_reference,

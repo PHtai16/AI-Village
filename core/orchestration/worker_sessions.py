@@ -338,6 +338,13 @@ class WorkerSessionLifecycleService:
         self._task_locks: dict[str, threading.RLock] = {}
         self._live_handles: dict[str, OwnedExecutionHandle] = {}
 
+    def get_agent_timeout_limit(self, agent_id: str) -> float | None:
+        """Return the registered manifest ``limits.timeout_seconds`` ceiling for ``agent_id``."""
+        record = self._registry.get_agent(agent_id)
+        if record is None:
+            return None
+        return float(record.manifest.limits.timeout_seconds)
+
     def _get_session_lock(self, session_id: str) -> threading.Lock:
         """Return a per-session lock serializing execution completion against cancellation."""
         with self._lock:

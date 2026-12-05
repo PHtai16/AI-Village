@@ -101,7 +101,7 @@ class PipelineExecutionRequest(BaseModel):
     steps: list[PipelineStepInput] = Field(default_factory=list, max_length=64)
     min_capability_level: Literal["declared", "validated", "observed_in_execution"] = "declared"
     lease_ttl_seconds: int = Field(default=300, ge=1, le=86400)
-    timeout_seconds: float = Field(default=60.0, gt=0.0, le=600.0)
+    timeout_seconds: float = Field(default=120.0, gt=0.0, le=600.0)
     estimated_cost_usd: float | None = Field(default=None, ge=0.0)
     estimated_tokens: int | None = Field(default=None, ge=0)
     requested_quota_units: int = Field(default=1, ge=0, le=100000)

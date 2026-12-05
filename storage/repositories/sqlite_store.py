@@ -1594,6 +1594,7 @@ class SQLiteRepositoryStore:
         from storage.repositories.approval_repo import SQLiteApprovalRepository
         from storage.repositories.cleanup_repo import SQLiteCleanupRepository
         from storage.repositories.collaboration_repo import SQLiteCollaborationRepository
+        from storage.repositories.flow_repo import SQLiteFlowLibraryRepository
         from storage.repositories.handoff_repo import SQLiteWorkerHandoffRepository
         from storage.repositories.interrupt_repo import SQLiteInterruptRepository
         from storage.repositories.lifecycle_repo import SQLiteLifecycleRepository
@@ -1625,6 +1626,7 @@ class SQLiteRepositoryStore:
         self.collaboration = SQLiteCollaborationRepository(self)
         self.interrupts = SQLiteInterruptRepository(self)
         self.tools = SqliteToolRepository(self)
+        self.flows = SQLiteFlowLibraryRepository(self)
 
     @property
     def config(self) -> SQLiteConfig:

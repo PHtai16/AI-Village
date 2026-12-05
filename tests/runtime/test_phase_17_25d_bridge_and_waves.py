@@ -719,8 +719,14 @@ def test_full_bleed_25d_default_route_desktop_and_mobile_layout(tmp_path: Path) 
             page = ctx.new_page()
             page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-            # Empty root path defaults cleanly to full-bleed #/village
+            # Empty root path defaults cleanly to Simplified 3-Zone #/workspace
             page.goto(f"{base_url}/", wait_until="domcontentloaded")
+            page.get_by_role("heading", name="AI-Village Workspace").wait_for(timeout=15000)
+            assert "#/workspace" in page.url
+            assert page.locator(".nav-item").count() == 3
+
+            # Explicit #/village renders full-bleed 2.5D stage cleanly
+            page.goto(f"{base_url}/#/village", wait_until="domcontentloaded")
             page.locator("[data-component-id='mc.village_3d']").wait_for(timeout=15000)
             assert "#/village" in page.url
             assert page.locator(".mc-sidebar").count() == 0
@@ -1333,4 +1339,377 @@ def test_terminal_tasks_auto_resolve_and_filter_intake_inbox(tmp_path: Path) -> 
         ov = container.read_service.get_mission_control_overview(_op_auth())
         assert ov.action_inbox_count == 0
     finally:
+        shutdown_application(container)
+
+
+def test_cong1_orphan_session_sweep_lean_skills_and_resume_bg(tmp_path: Path) -> None:
+    """Cổng 1: 120s timeout default, lean SKILL.md projection, and UI RESUME dispatches background run."""
+    assert PipelineExecutionRequest.model_fields["timeout_seconds"].default == 120.0
+
+    # Lean SKILL.md projection skips heavy helper directories when SKILL.md exists
+    fake_repo_skills = tmp_path / "skills_src"
+    sample_skill = fake_repo_skills / "deep-research"
+    sample_skill.mkdir(parents=True)
+    (sample_skill / "SKILL.md").write_text("# Deep Research\n", encoding="utf-8")
+    (sample_skill / "helper.py").write_text("print('heavy')\n", encoding="utf-8")
+    cache_dir = sample_skill / "__pycache__"
+    cache_dir.mkdir()
+    (cache_dir / "junk.pyc").write_bytes(b"123")
+
+    slot_dir = tmp_path / "slot_lean"
+    bridge = AntigravitySkillBridge(
+        host_skill_roots=[fake_repo_skills],
+        profiles={"departments": {"service": {"safe_skills": ["deep-research"]}}},
+    )
+    bridge.prepare_slot_workspace(
+        slot_dir,
+        agent_id="service.researcher",
+        department="service",
+    )
+    projected_dir = slot_dir / ".agents" / "skills" / "deep-research"
+    assert (projected_dir / "SKILL.md").is_file()
+    assert not (projected_dir / "helper.py").exists()
+    assert not (projected_dir / "__pycache__").exists()
+
+    # RESUME on an ASSIGNED task with active_run_id=None triggers background execution
+    adapter = _WaveAndPlanTestAdapter()
+    reg = EngineRegistry()
+    reg.register_adapter(adapter, set_default_for_provider=True)
+    container = build_application_container(
+        _make_cfg(tmp_path, seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg),
+        now=_utc(),
+    )
+    try:
+        sub = container.command_service.submit_task(
+            SubmitTaskCommand(
+                prompt="Resume interrupted work safely",
+                title="Resume Background Test",
+                auth_context=_op_auth(),
+                timestamp=_utc(1),
+            )
+        )
+        # Transition QUEUED -> ASSIGNED (simulating orphan stop before resume)
+        stored_t = container.store.tasks.get_stored_task(sub.task_id)
+        assert stored_t is not None
+        container.store.tasks.save_task_state(
+            stored_t.task.model_copy(
+                update={"status": "ASSIGNED", "active_run_id": None, "updated_at": _utc(2)}
+            ),
+            expected_version=stored_t.version,
+        )
+
+        app = create_api_app(
+            container,
+            auth_resolver=LocalPolicyAuthResolver(api_token=None, actor_id="operator.alice"),
+            owns_container=False,
+        )
+        with TestClient(app) as client:
+            resp = client.post(
+                f"/api/v1/tasks/{sub.task_id}/interrupt",
+                json={"action": "RESUME", "reason": "Operator resume", "auto_execute": True},
+            )
+            assert resp.status_code == 200, resp.text
+            deadline = time.monotonic() + 5.0
+            final_t = None
+            while time.monotonic() < deadline:
+                final_t = container.store.tasks.get_task(sub.task_id)
+                if (
+                    final_t is not None
+                    and final_t.status == "COMPLETED"
+                    and not container.coordinator.has_active_run(sub.task_id)
+                ):
+                    break
+                time.sleep(0.05)
+        assert final_t is not None and final_t.status == "COMPLETED"
+        assert container.coordinator.has_active_run(sub.task_id) is False
+    finally:
+        shutdown_application(container)
+
+
+def test_cong2_simple_single_agent_vs_multi_agent_skills_and_ui(tmp_path: Path) -> None:
+    """Cổng 2: Checklist API exposes department Role and agent_skills cleanly for live Workspace."""
+    from core.runtime.pipeline import PipelineStepInput
+
+    adapter = _WaveAndPlanTestAdapter()
+    reg = EngineRegistry()
+    reg.register_adapter(adapter, set_default_for_provider=True)
+    container = build_application_container(
+        _make_cfg(tmp_path, seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg),
+        now=_utc(),
+    )
+    app = create_api_app(
+        container,
+        auth_resolver=LocalPolicyAuthResolver(api_token=None, actor_id="operator.alice"),
+        owns_container=False,
+    )
+    try:
+        res = container.coordinator.execute_pipeline(
+            PipelineExecutionRequest(
+                prompt="Nghiên cứu thị trường AI Agent và tạo báo cáo chiến lược",
+                steps=[
+                    PipelineStepInput(
+                        step_id="step_01_research",
+                        title="Thu thập dữ liệu thị trường",
+                        description="Research market metrics",
+                        required_capabilities=["workspace_artifact_authoring"],
+                        expected_outputs=["workspace/{task_id}/outputs/research.md"],
+                        allowed_write_paths=["workspace/{task_id}/outputs/research.md"],
+                        acceptance_criteria=["Research output written"],
+                        proposed_agent_ids=["it.artifact_worker"],
+                    ),
+                    PipelineStepInput(
+                        step_id="step_02_report",
+                        title="Viết báo cáo đề xuất",
+                        description="Write final strategy",
+                        required_capabilities=["workspace_artifact_authoring"],
+                        expected_outputs=["workspace/{task_id}/outputs/final.md"],
+                        allowed_write_paths=["workspace/{task_id}/outputs/final.md"],
+                        acceptance_criteria=["Final report written"],
+                        proposed_agent_ids=["it.artifact_worker"],
+                    ),
+                ],
+                auto_plan=False,
+                auto_meeting=False,
+                orchestration_mode="team",
+                auth_context=_op_auth(),
+                timestamp=_utc(1),
+            )
+        )
+        assert res.task_status == "COMPLETED", f"{res.error_code}: {res.error_message}"
+        chk = TestClient(app).get(f"/api/v1/tasks/{res.task_id}/checklist").json()
+        assert len(chk["items"]) == 2
+        for it in chk["items"]:
+            assert it["department"] in {"it", "qa"}
+            assert isinstance(it["agent_skills"], list)
+            assert len(it["agent_skills"]) > 0
+    finally:
+        shutdown_application(container)
+
+
+def test_cong3_flow_library_versioning_rollback_ledgers_and_brain(tmp_path: Path) -> None:
+    """Cổng 3: Save flow from task, version promotion w/ high-risk gate, rollback, re-run, 2 ledgers & Brain."""
+    adapter = _WaveAndPlanTestAdapter()
+    reg = EngineRegistry()
+    reg.register_adapter(adapter, set_default_for_provider=True)
+    container = build_application_container(
+        _make_cfg(tmp_path, seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg),
+        now=_utc(),
+    )
+    app = create_api_app(
+        container,
+        auth_resolver=LocalPolicyAuthResolver(api_token=None, actor_id="operator.alice"),
+        owns_container=False,
+    )
+    client = TestClient(app)
+    try:
+        res = container.coordinator.execute_pipeline(
+            PipelineExecutionRequest(
+                prompt="Phân tích nhanh chất lượng mã nguồn",
+                title="Code Audit Flow Base",
+                auto_plan=False,
+                auto_meeting=False,
+                auth_context=_op_auth(),
+                timestamp=_utc(1),
+            )
+        )
+        assert res.task_status == "COMPLETED"
+
+        # 1. Save task as reusable Flow v1.0.0
+        saved_resp = client.post(
+            f"/api/v1/tasks/{res.task_id}/save-flow",
+            json={"name": "Audit Flow Chuẩn", "description": "Quy trình audit tái sử dụng"},
+        )
+        assert saved_resp.status_code == 201, saved_resp.text
+        detail = saved_resp.json()
+        flow_id = detail["flow"]["flow_id"]
+        v1_id = detail["active_version"]["version_id"]
+        assert detail["active_version"]["version"] == "1.0.0"
+        assert detail["active_version"]["status"] == "ACTIVE"
+        for st in detail["active_version"]["steps"]:
+            for out_p in st["expected_outputs"]:
+                assert res.task_id not in out_p, f"Unnormalized task_id left in expected_outputs: {out_p}"
+
+        # Also check list/get/create endpoints
+        assert client.get("/api/v1/flows").status_code == 200
+        assert client.get(f"/api/v1/flows/{flow_id}").status_code == 200
+        created_flow_resp = client.post(
+            "/api/v1/flows",
+            json={
+                "name": "Manual Flow Sample",
+                "description": "Created directly",
+                "steps": detail["active_version"]["steps"],
+                "activate": True,
+            },
+        )
+        assert created_flow_resp.status_code == 201
+
+        # 2. Draft HIGH risk v1.1.0 requires human approval before ACTIVE
+        draft_resp = client.post(
+            f"/api/v1/flows/{flow_id}/versions",
+            json={
+                "steps": detail["active_version"]["steps"],
+                "changelog": "Bổ sung bước kiểm định bảo mật",
+                "risk_level": "HIGH",
+            },
+        )
+        assert draft_resp.status_code == 201, draft_resp.text
+        v2 = next(v for v in draft_resp.json()["versions"] if v["version"] == "1.1.0")
+        v2_id = v2["version_id"]
+
+        blocked = client.post(
+            f"/api/v1/flows/{flow_id}/versions/{v2_id}/status",
+            json={"status": "ACTIVE", "human_approved": False},
+        )
+        assert blocked.status_code >= 400
+
+        approved = client.post(
+            f"/api/v1/flows/{flow_id}/versions/{v2_id}/status",
+            json={"status": "ACTIVE", "human_approved": True},
+        )
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["active_version"]["version_id"] == v2_id
+        assert approved.json()["active_version"]["status"] == "ACTIVE"
+
+        # 3. 1-click rollback restores v1.0.0 to ACTIVE
+        rb = client.post(f"/api/v1/flows/{flow_id}/rollback", json={"target_version_id": v1_id})
+        assert rb.status_code == 200, rb.text
+        assert rb.json()["active_version"]["version_id"] == v1_id
+
+        # 4. Sync re-run of saved Flow passes without WORKSPACE_VIOLATION
+        rerun = client.post(
+            f"/api/v1/flows/{flow_id}/run",
+            json={"prompt": "Chạy lại cho dự án Alpha", "execute_mode": "sync"},
+        )
+        assert rerun.status_code == 201, rerun.text
+        assert rerun.json()["task_status"] == "COMPLETED"
+
+        # 5. Technical Error Ledger & Quality Feedback Ledger (repeat >= 2 auto-rule suggestion)
+        t_err = client.post(
+            "/api/v1/ledgers/technical-error",
+            json={
+                "error_tag": "LEASE_STALE",
+                "where_failed": "phase_2_wave",
+                "root_cause": "CLI exceeded 60s",
+                "fix_applied": "Heartbeat lease renewal",
+                "prevention_rule": "Renew lease every half TTL",
+                "flow_id": flow_id,
+            },
+        )
+        assert t_err.status_code == 201, t_err.text
+
+        qf1 = client.post(
+            "/api/v1/ledgers/quality-feedback",
+            json={
+                "error_tag": "tone_too_formal",
+                "complaint": "Văn phong quá cứng nhắc",
+                "fix_applied": "Viết tự nhiên trực diện",
+                "scope": "skill",
+            },
+        )
+        assert qf1.status_code == 201
+        assert qf1.json()["repeat_count"] == 1
+        assert qf1.json()["auto_rule_suggestion"] is None
+
+        qf2 = client.post(
+            "/api/v1/ledgers/quality-feedback",
+            json={
+                "error_tag": "tone_too_formal",
+                "complaint": "Lặp lại mở bài rào trước đón sau",
+                "fix_applied": "Bỏ mở đầu rào đón",
+                "scope": "skill",
+            },
+        )
+        assert qf2.status_code == 201
+        assert qf2.json()["repeat_count"] == 2
+        assert qf2.json()["auto_rule_suggestion"] is not None
+        assert len(client.get("/api/v1/ledgers").json()) >= 3
+
+        # 6. Project Brain Markdown persistence
+        put_brain = client.put("/api/v1/brain/default", json={"markdown": "# Brain\n- Mục tiêu chuẩn"})
+        assert put_brain.status_code == 200
+        get_brain = client.get("/api/v1/brain/default")
+        assert get_brain.status_code == 200
+        assert "# Brain" in get_brain.json()["markdown"]
+    finally:
+        shutdown_application(container)
+
+
+@pytest.mark.skipif(
+    not (UI_DIST_DIR / "index.html").is_file(),
+    reason="ui/dist must be built before running Playwright 3-zone UI verification.",
+)
+def test_cong4_playwright_3zone_workspace_flows_system(tmp_path: Path) -> None:
+    """Cổng 4: Verify 3-zone Workspace, Flow Library & System Hub render cleanly without errors or storage state."""
+    reg = EngineRegistry()
+    reg.register_adapter(_WaveAndPlanTestAdapter(), set_default_for_provider=True)
+    container = build_application_container(
+        _make_cfg(tmp_path, seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg),
+        now=_utc(),
+    )
+    app = create_api_app(
+        container,
+        auth_resolver=LocalPolicyAuthResolver(api_token=None, actor_id="operator.alice"),
+        static_ui_dir=UI_DIST_DIR,
+        owns_container=False,
+    )
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    th = threading.Thread(target=srv.run, daemon=True)
+    th.start()
+    base_url = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        try:
+            import urllib.request
+
+            with urllib.request.urlopen(f"{base_url}/api/v1/health", timeout=1.0) as r:
+                if r.status == 200:
+                    break
+        except Exception:
+            time.sleep(0.1)
+
+    page_errors: list[str] = []
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = ctx.new_page()
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            # Zone 1: Workspace
+            page.goto(f"{base_url}/#/workspace", wait_until="domcontentloaded")
+            page.get_by_role("heading", name="AI-Village Workspace").wait_for(timeout=15000)
+            assert page.locator(".nav-item").count() == 3
+            page.get_by_role("button", name="Luồng trực tiếp").wait_for()
+            page.get_by_role("button", name="Văn phòng 2.5D").wait_for()
+            page.get_by_role("button", name="Chia đôi").wait_for()
+            assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
+
+            # Zone 2: Flow Library & Ledgers
+            page.goto(f"{base_url}/#/flows", wait_until="domcontentloaded")
+            page.get_by_role("heading", name="Thư viện Quy trình & Sổ kinh nghiệm").wait_for(timeout=10000)
+            page.get_by_role("tab", name="Quy trình (Flows)").wait_for()
+            page.get_by_role("tab", name="Sổ kinh nghiệm", exact=False).wait_for()
+
+            # Zone 3: System Hub (Role -> Subagent -> Skill + Project Brain)
+            page.goto(f"{base_url}/#/system", wait_until="domcontentloaded")
+            page.get_by_role("heading", name="Quản trị Hệ thống AI-Village").wait_for(timeout=10000)
+            page.get_by_role("tab", name="Đội ngũ & Kỹ năng").wait_for()
+            page.get_by_role("tab", name="Bộ nhớ dự án (Brain)").click()
+            page.get_by_role("heading", name="Bộ nhớ dự án (Project Brain · Markdown)").wait_for(timeout=5000)
+
+            assert page.evaluate("() => window.localStorage.length") == 0
+            assert page.evaluate("() => window.sessionStorage.length") == 0
+            assert not page_errors, f"Uncaught page errors: {page_errors}"
+            ctx.close()
+            browser.close()
+    finally:
+        srv.should_exit = True
+        th.join(timeout=5.0)
         shutdown_application(container)

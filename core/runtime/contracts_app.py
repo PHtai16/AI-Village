@@ -480,6 +480,8 @@ class ChecklistItemDTO(BaseModel):
     title: str
     description: str | None = None
     assigned_agent_id: AgentId | None = None
+    department: str | None = None
+    agent_skills: list[str] = Field(default_factory=list)
     status: str
     order_index: int = Field(ge=0)
     evidence_reference: str | None = None
