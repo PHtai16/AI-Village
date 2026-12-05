@@ -22,6 +22,7 @@ from api.schemas import (
     CreateProjectRequest,
     DecideApprovalHttpRequest,
     InterruptTaskHttpRequest,
+    ResolveTaskIncidentHttpRequest,
     SubmitTaskHttpRequest,
     TransitionTaskHttpRequest,
 )
@@ -40,6 +41,7 @@ from core.runtime.contracts_app import (
     GetWorkerStatusQuery,
     ListTasksQuery,
     RequestInterruptCommand,
+    ResolveTaskIncidentCommand,
     SubmitTaskCommand,
 )
 from core.runtime.pipeline import PipelineExecutionRequest
@@ -573,6 +575,25 @@ def create_mission_router(
                 action_fn=_do_transition,
                 timestamp=ts,
             )
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/tasks/{task_id}/resolve-incident")
+    def resolve_task_incident(
+        task_id: str,
+        body: ResolveTaskIncidentHttpRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            cmd = ResolveTaskIncidentCommand(
+                task_id=task_id,
+                reason=body.reason,
+                superseded_by_task_id=body.superseded_by_task_id,
+                auth_context=auth,
+                timestamp=datetime.now(timezone.utc),
+            )
+            return get_command_service(c).resolve_task_incident(cmd).model_dump(mode="json")
         except Exception as exc:
             raise map_domain_exception(exc) from exc
 

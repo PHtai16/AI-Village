@@ -25,7 +25,9 @@ export function MissionControlHome() {
   }
 
   const resSnap = overview.resource_snapshot;
-  const incidentCount = (overview.blocked_tasks ?? 0) + (overview.failed_tasks ?? 0);
+  const incidentCount =
+    (overview.blocked_tasks ?? 0) + (overview.open_failed_tasks ?? overview.failed_tasks ?? 0);
+  const resolvedFailedCount = overview.resolved_failed_tasks ?? 0;
   const pendingCount = overview.action_inbox_count ?? actionInbox.length;
   const activeCount = overview.active_tasks ?? 0;
 
@@ -122,6 +124,11 @@ export function MissionControlHome() {
         <button type="button" className="kpi-card danger" onClick={() => navigateTo('#/tasks?status=ISSUE')}>
           <span className="kpi-label">Bị chặn / Thất bại</span>
           <strong className="kpi-value tabular-nums">{incidentCount}</strong>
+          {resolvedFailedCount > 0 ? (
+            <span className="muted-text" style={{ fontSize: '0.72rem' }}>
+              {resolvedFailedCount} lịch sử đã xử lý
+            </span>
+          ) : null}
         </button>
         <button type="button" className="kpi-card success" onClick={() => navigateTo('#/tasks?status=COMPLETED')}>
           <span className="kpi-label">Hoàn thành</span>

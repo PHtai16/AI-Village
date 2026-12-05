@@ -75,6 +75,11 @@ export const apiClient = {
   getTaskResources: (id) => requestJson(`/api/v1/tasks/${encodeURIComponent(id)}/resources`),
   transitionTask: (id, payload) =>
     requestJson(`/api/v1/tasks/${encodeURIComponent(id)}/transition`, { method: 'POST', body: JSON.stringify(payload) }),
+  resolveTaskIncident: (id, payload) =>
+    requestJson(`/api/v1/tasks/${encodeURIComponent(id)}/resolve-incident`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   interruptTask: (id, payload) =>
     requestJson(`/api/v1/tasks/${encodeURIComponent(id)}/interrupt`, { method: 'POST', body: JSON.stringify(payload) }),
   listTimeline: (filters = {}) => {

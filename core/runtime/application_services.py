@@ -51,6 +51,8 @@ from core.runtime.contracts_app import (
     QaResultDTO,
     RequestInterruptCommand,
     RequestInterruptResponse,
+    ResolveTaskIncidentCommand,
+    ResolveTaskIncidentResponse,
     ResourceBreakdownItemDTO,
     ResourceLedgerItemDTO,
     ResourceUsageDTO,
@@ -177,6 +179,18 @@ class ApplicationCommandService:
             deduplicated=res.deduplicated,
             message=res.message,
         )
+
+    def resolve_task_incident(self, command: ResolveTaskIncidentCommand) -> ResolveTaskIncidentResponse:
+        """Mark a historical FAILED task incident resolved via Coordinator without deleting history."""
+        out = self._coord.resolve_failed_task_incident(
+            task_id=command.task_id,
+            reason=command.reason,
+            superseded_by_task_id=command.superseded_by_task_id,
+            auth_context=command.auth_context,
+            timestamp=command.timestamp,
+            correlation_id=command.correlation_id,
+        )
+        return ResolveTaskIncidentResponse(**out)
 
 
 class ApplicationReadService:
@@ -309,6 +323,7 @@ class ApplicationReadService:
                 project_id=t.project_id,
                 active_run_id=t.active_run_id,
                 assigned_agent_ids=list(t.assigned_agent_ids),
+                incident_resolved=bool(t.metadata.get("incident_resolved", False)),
                 created_at=t.created_at,
                 updated_at=t.updated_at,
             )
@@ -928,7 +943,7 @@ class ApplicationReadService:
                             created_at=t.updated_at or t.created_at or now_ts,
                         )
                     )
-            elif t.status == "FAILED":
+            elif t.status == "FAILED" and not bool(t.metadata.get("incident_resolved", False)):
                 failed_arts = [
                     a
                     for a in self._artifact_vault.list_artifacts(
@@ -1544,6 +1559,10 @@ class ApplicationReadService:
         wait_cnt = sum(1 for t in tasks if t.status in {"WAITING_APPROVAL", "WAITING_INPUT"})
         blocked_cnt = sum(1 for t in tasks if t.status == "BLOCKED")
         failed_cnt = sum(1 for t in tasks if t.status == "FAILED")
+        resolved_failed_cnt = sum(
+            1 for t in tasks if t.status == "FAILED" and bool(t.metadata.get("incident_resolved", False))
+        )
+        open_failed_cnt = failed_cnt - resolved_failed_cnt
         completed_cnt = sum(1 for t in tasks if t.status == "COMPLETED")
 
         agents = self._agents.list_agents(include_disabled=True)
@@ -1566,6 +1585,7 @@ class ApplicationReadService:
                 project_id=t.project_id,
                 active_run_id=t.active_run_id,
                 assigned_agent_ids=list(t.assigned_agent_ids),
+                incident_resolved=bool(t.metadata.get("incident_resolved", False)),
                 created_at=t.created_at,
                 updated_at=t.updated_at,
             )
@@ -1587,6 +1607,8 @@ class ApplicationReadService:
             waiting_approval_tasks=wait_cnt,
             blocked_tasks=blocked_cnt,
             failed_tasks=failed_cnt,
+            open_failed_tasks=open_failed_cnt,
+            resolved_failed_tasks=resolved_failed_cnt,
             completed_tasks=completed_cnt,
             total_tasks=len(tasks),
             active_agents_count=len(running_agents),

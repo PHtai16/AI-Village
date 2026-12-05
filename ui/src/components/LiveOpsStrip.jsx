@@ -10,7 +10,8 @@ export function LiveOpsStrip({ activeRoute }) {
   const routeMeta = getRouteMeta(activeRoute);
 
   const runningCount = overview?.active_tasks ?? 0;
-  const incidentCount = (overview?.blocked_tasks ?? 0) + (overview?.failed_tasks ?? 0);
+  const incidentCount =
+    (overview?.blocked_tasks ?? 0) + (overview?.open_failed_tasks ?? overview?.failed_tasks ?? 0);
   const approvalCount = overview?.action_inbox_count ?? actionInbox.length;
   const activeAgents = overview?.active_agents_count ?? 0;
   const totalAgents = overview?.registered_agents_count ?? agents.length;

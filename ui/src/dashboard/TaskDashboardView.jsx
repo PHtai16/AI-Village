@@ -40,7 +40,8 @@ function matchesTaskStatusFilter(task, filterId) {
   if (!filterId) return true;
   if (filterId === 'RUNNING') return task.status === 'RUNNING' || task.status === 'ASSIGNED';
   if (filterId === 'ISSUE') {
-    return ['BLOCKED', 'FAILED', 'TIMED_OUT', 'WAITING_APPROVAL', 'WAITING_INPUT'].includes(task.status);
+    if (task.status === 'FAILED') return !task.incident_resolved;
+    return ['BLOCKED', 'TIMED_OUT', 'WAITING_APPROVAL', 'WAITING_INPUT'].includes(task.status);
   }
   if (filterId === 'COMPLETED') return task.status === 'COMPLETED';
   return task.status === filterId;
@@ -190,6 +191,26 @@ export function TaskDashboardView({ routeParams }) {
     }
   }
 
+  async function handleResolveIncident() {
+    if (!taskDetail) return;
+    setGuardError(null);
+    setTransitionMsg(null);
+    try {
+      const res = await apiClient.resolveTaskIncident(taskDetail.task_id, {
+        reason: 'Người vận hành xác nhận đã xử lý sự cố từ Task Dashboard',
+      });
+      setTransitionMsg(
+        res.already_resolved
+          ? `Sự cố của ${taskDetail.task_id} đã được đánh dấu xử lý trước đó.`
+          : `Đã đánh dấu xử lý sự cố cho ${taskDetail.task_id}.`
+      );
+      await refreshAll();
+      await loadTaskDetails();
+    } catch (err) {
+      setGuardError(err.message);
+    }
+  }
+
   const latestFailedRun = useMemo(
     () => runs.find((r) => Boolean(r.error_code || r.error_message)) || null,
     [runs]
@@ -283,7 +304,7 @@ export function TaskDashboardView({ routeParams }) {
             <option value="">-- Chọn Task --</option>
             {filteredTasks.map((t) => (
               <option key={t.task_id} value={t.task_id}>
-                {t.title} ({t.status})
+                {t.title} ({t.status}{t.incident_resolved ? ' · Đã xử lý' : ''})
               </option>
             ))}
           </select>
@@ -342,6 +363,16 @@ export function TaskDashboardView({ routeParams }) {
               >
                 Hủy nhiệm vụ
               </button>
+              {taskDetail.status === 'FAILED' && !taskDetail.metadata?.incident_resolved ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={handleResolveIncident}
+                  title="Đánh dấu sự cố này đã được xử lý trong bộ đếm vận hành nhưng vẫn giữ lịch sử audit"
+                >
+                  Đánh dấu đã xử lý
+                </button>
+              ) : null}
             </div>
           </div>
 
@@ -358,6 +389,22 @@ export function TaskDashboardView({ routeParams }) {
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setActiveTab('qa')}>
                 Mở QA &amp; Run Logs
               </button>
+            </div>
+          ) : null}
+
+          {taskDetail.status === 'FAILED' && taskDetail.metadata?.incident_resolved ? (
+            <div className="state-box state-info" style={{ marginTop: '0.5rem' }}>
+              <strong>Sự cố đã được xử lý:</strong>{' '}
+              {String(taskDetail.metadata.incident_resolution_reason || 'Đã xác nhận xử lý')}
+              {taskDetail.metadata.incident_resolved_by
+                ? ` · Bởi: ${taskDetail.metadata.incident_resolved_by}`
+                : ''}
+              {taskDetail.metadata.incident_resolved_at
+                ? ` · Lúc: ${formatDateTime(taskDetail.metadata.incident_resolved_at)}`
+                : ''}
+              {taskDetail.metadata.incident_superseded_by_task_id
+                ? ` · Task thay thế: ${taskDetail.metadata.incident_superseded_by_task_id}`
+                : ''}
             </div>
           ) : null}
 

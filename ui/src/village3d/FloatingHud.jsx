@@ -3,12 +3,16 @@ import { RichPromptComposer } from '../components/RichPromptComposer.jsx';
 import { StatusBadge } from '../components/StateBanner.jsx';
 import { apiClient } from '../lib/apiClient.js';
 import { navigateTo } from '../lib/routes.js';
-import { VILLAGE_MC_OBJECTS } from './villageConfig.js';
+import { isActivelyQueuedTask, VILLAGE_MC_OBJECTS } from './villageConfig.js';
 
 function getHumanProgressLabel(task, activeMeetingsCount) {
   if (!task) return '';
   const st = String(task.status || '').toUpperCase();
-  if (st === 'QUEUED') return '⏳ Master đang tiếp nhận yêu cầu...';
+  if (st === 'QUEUED') {
+    return isActivelyQueuedTask(task)
+      ? '⏳ Master đang tiếp nhận yêu cầu...'
+      : '⏸ Đang chờ trong hàng đợi (chưa có Run), bấm Hủy nếu không cần chạy';
+  }
   if (st === 'ASSIGNED') return '🧭 Master đã phân công nhân sự phụ trách...';
   if (st === 'RUNNING') {
     return activeMeetingsCount > 0
@@ -55,7 +59,9 @@ export function FloatingHud({
   const prevStatusRef = useRef('');
 
   const activeTask =
-    tasks.find((t) => ['RUNNING', 'ASSIGNED', 'QUEUED', 'WAITING_APPROVAL'].includes(t.status)) ||
+    tasks.find((t) => ['RUNNING', 'ASSIGNED', 'WAITING_APPROVAL'].includes(t.status)) ||
+    tasks.find((t) => isActivelyQueuedTask(t)) ||
+    tasks.find((t) => t.status === 'QUEUED') ||
     null;
   const latestCompleted = tasks.find((t) => t.status === 'COMPLETED') || null;
   const focusTask =

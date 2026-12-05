@@ -98,6 +98,20 @@ class TransitionTaskHttpRequest(BaseModel):
         return ensure_not_secret(value, "reason")
 
 
+class ResolveTaskIncidentHttpRequest(BaseModel):
+    """HTTP payload to mark a historical FAILED task incident resolved without deleting history."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=500)
+    superseded_by_task_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("reason")
+    @classmethod
+    def _validate_reason(cls, value: str) -> str:
+        return ensure_not_secret(value, "reason")
+
+
 class InterruptTaskHttpRequest(BaseModel):
     """HTTP payload for Pause, Resume, Cancel, Replan, Reassign, or Block interrupt."""
 

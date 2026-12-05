@@ -20,6 +20,26 @@ export const VILLAGE_PALETTE = {
   errorRed: '#EF4444',
 };
 
+export const STALE_QUEUED_THRESHOLD_MS = 5 * 60 * 1000;
+
+export function isActivelyQueuedTask(task, nowMs = Date.now()) {
+  if (!task || String(task.status || '').toUpperCase() !== 'QUEUED') {
+    return false;
+  }
+  if (task.active_run_id) {
+    return true;
+  }
+  const rawTs = task.updated_at || task.created_at;
+  if (!rawTs) {
+    return true;
+  }
+  const parsed = Date.parse(rawTs);
+  if (Number.isNaN(parsed)) {
+    return true;
+  }
+  return nowMs - parsed <= STALE_QUEUED_THRESHOLD_MS;
+}
+
 const DEPT_PASTEL_CYCLE = [
   '#F8C8DC',
   '#C8E6D0',
@@ -527,7 +547,10 @@ export function deriveVillageWorldState({
       if (dLayout) runningDepts.push(dLayout);
     }
   });
-  const hasQueuedTasks = (overview?.queued_tasks || 0) > 0;
+  const hasFreshQueuedTasks =
+    Array.isArray(tasks) && tasks.length > 0
+      ? tasks.some((t) => isActivelyQueuedTask(t))
+      : (overview?.queued_tasks || 0) > 0;
   const hasActiveTasks = (overview?.active_tasks || 0) > 0;
 
   const agentStates = {};
@@ -561,7 +584,7 @@ export function deriveVillageWorldState({
       villageState = 'RUNNING';
       animationClip = 'interact-right';
       stateLabel = 'Đang thực thi';
-    } else if (visual.isMaster && (hasActiveTasks || hasQueuedTasks)) {
+    } else if (visual.isMaster && (hasActiveTasks || hasFreshQueuedTasks)) {
       villageState = 'RUNNING';
       animationClip = 'interact-right';
       stateLabel = hasActiveTasks ? 'Đang điều phối' : 'Đang lập kế hoạch';
@@ -594,7 +617,7 @@ export function deriveVillageWorldState({
             : 0;
         anchor = [masterCorridorDept.position[0], 0, masterCorridorDept.position[2] + dzOff];
         yaw = masterCorridorDept.facingYaw ?? 0;
-      } else if (hasQueuedTasks) {
+      } else if (hasFreshQueuedTasks) {
         anchor = [-12.0, 0, -5.8];
         yaw = Math.PI;
       } else {
@@ -636,7 +659,7 @@ export function deriveVillageWorldState({
       if (visual.isMaster) {
         if (masterCorridorDept) {
           speechText = `🧭 Phối hợp: ${masterCorridorDept.shortName || masterCorridorDept.name}`;
-        } else if (hasQueuedTasks && !hasActiveTasks) {
+        } else if (hasFreshQueuedTasks && !hasActiveTasks) {
           speechText = '🧠 Tiếp nhận & chia việc...';
         } else {
           speechText = '🧠 Đang điều phối...';
@@ -700,7 +723,9 @@ export function deriveVillageWorldState({
     latestMeeting: (meetings || [])[0] || null,
     meetingParticipantIds: Array.from(meetingParticipantIds),
     hasAttentionRequired:
-      pendingInboxCount > 0 || (overview?.blocked_tasks || 0) > 0 || (overview?.failed_tasks || 0) > 0,
+      pendingInboxCount > 0 ||
+      (overview?.blocked_tasks || 0) > 0 ||
+      (overview?.open_failed_tasks ?? overview?.failed_tasks ?? 0) > 0,
     pendingInboxCount,
     unreadNotificationCount,
     activeTasksCount: overview?.active_tasks || 0,

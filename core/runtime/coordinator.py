@@ -3586,5 +3586,123 @@ class ApplicationCoordinator:
             message=f"Task placed into BLOCKED pending {request.action}.",
         )
 
+    def resolve_failed_task_incident(
+        self,
+        *,
+        task_id: str,
+        reason: str,
+        auth_context: TrustedAuthContext,
+        superseded_by_task_id: str | None = None,
+        timestamp: datetime | None = None,
+        correlation_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Mark a FAILED task incident resolved via flat scalar metadata and audited EventJournal."""
+        clean_reason = scrub_secret_text(reason.strip())
+        if not clean_reason:
+            raise ValueError("Resolution reason must not be empty.")
+        ts = validate_aware_datetime(timestamp, "timestamp") if timestamp is not None else self._next_ts()
+        corr = correlation_id or f"corr-resolve-incident-{task_id}"
+
+        stored = self._tasks.get_stored_task(task_id)
+        if stored is None:
+            raise KeyError(f"Task '{task_id}' not found.")
+        if stored.task.status != "FAILED":
+            raise ValueError(
+                f"Only FAILED tasks can have incidents resolved (current status: {stored.task.status})."
+            )
+        if superseded_by_task_id is not None:
+            if superseded_by_task_id == task_id:
+                raise ValueError("superseded_by_task_id cannot reference the task itself.")
+            if self._tasks.get_task(superseded_by_task_id) is None:
+                raise KeyError(f"Superseding task '{superseded_by_task_id}' not found.")
+
+        policy_req = PolicyRequest(
+            auth_context=auth_context,
+            action="task.transition",
+            resource=f"task:{task_id}:incident_resolution",
+            task_id=task_id,
+            parameters={
+                "incident_resolution": "RESOLVED",
+                "reason": clean_reason,
+                "superseded_by_task_id": superseded_by_task_id,
+            },
+            timestamp=ts,
+            correlation_id=corr,
+        )
+
+        def _persist_resolution() -> dict[str, Any]:
+            latest = self._tasks.get_stored_task(task_id)
+            if latest is None:
+                raise KeyError(f"Task '{task_id}' not found.")
+            if latest.task.status != "FAILED":
+                raise ValueError(
+                    f"Only FAILED tasks can have incidents resolved (current status: {latest.task.status})."
+                )
+            prev_resolved = bool(latest.task.metadata.get("incident_resolved", False))
+            existing_sup = latest.task.metadata.get("incident_superseded_by_task_id")
+            if prev_resolved and (superseded_by_task_id is None or existing_sup == superseded_by_task_id):
+                return {
+                    "task_id": task_id,
+                    "status": latest.task.status,
+                    "incident_resolved": True,
+                    "resolution_reason": str(latest.task.metadata.get("incident_resolution_reason") or clean_reason),
+                    "resolved_by": str(latest.task.metadata.get("incident_resolved_by") or auth_context.actor_id),
+                    "resolved_at": str(latest.task.metadata.get("incident_resolved_at") or ts.isoformat()),
+                    "superseded_by_task_id": existing_sup if isinstance(existing_sup, str) else None,
+                    "audit_event_id": str(latest.task.metadata.get("incident_resolution_event_id") or ""),
+                    "already_resolved": True,
+                }
+
+            ev = Event(
+                event_id=new_event_id(),
+                timestamp=ts,
+                event_type="workflow.reconciliation_recorded",
+                source="governance",
+                task_id=task_id,
+                actor_id=auth_context.actor_id,
+                correlation_id=corr,
+                redacted_payload={
+                    "kind": "task_incident_resolved",
+                    "task_id": task_id,
+                    "reason": clean_reason,
+                    "resolved_by": auth_context.actor_id,
+                    "superseded_by_task_id": superseded_by_task_id,
+                    "previous_incident_resolved": prev_resolved,
+                },
+            )
+            self._journal.append(ev)
+
+            next_meta: dict[str, str | int | float | bool | None] = dict(latest.task.metadata)
+            next_meta["incident_resolved"] = True
+            next_meta["incident_resolution_reason"] = clean_reason
+            next_meta["incident_resolved_by"] = auth_context.actor_id
+            next_meta["incident_resolved_at"] = ts.isoformat()
+            next_meta["incident_resolution_event_id"] = ev.event_id
+            if superseded_by_task_id is not None:
+                next_meta["incident_superseded_by_task_id"] = superseded_by_task_id
+
+            updated_task = latest.task.model_copy(
+                update={
+                    "metadata": next_meta,
+                    "updated_at": ts,
+                }
+            )
+            self._tasks.save_task_state(updated_task, expected_version=latest.version)
+            sup_out = next_meta.get("incident_superseded_by_task_id")
+            return {
+                "task_id": task_id,
+                "status": updated_task.status,
+                "incident_resolved": True,
+                "resolution_reason": clean_reason,
+                "resolved_by": auth_context.actor_id,
+                "resolved_at": str(next_meta["incident_resolved_at"]),
+                "superseded_by_task_id": sup_out if isinstance(sup_out, str) else None,
+                "audit_event_id": ev.event_id,
+                "already_resolved": False,
+            }
+
+        _, outcome = self._pm.dispatch_protected_action(policy_req, _persist_resolution)
+        return outcome
+
 
 __all__ = ["ApplicationCoordinator"]

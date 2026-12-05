@@ -148,6 +148,7 @@ class TaskSummaryDTO(BaseModel):
     project_id: ProjectId | None = None
     active_run_id: RunId | None = None
     assigned_agent_ids: list[AgentId] = Field(default_factory=list)
+    incident_resolved: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -229,6 +230,42 @@ class RunDetailDTO(BaseModel):
     @classmethod
     def _scrub_err(cls, value: str | None) -> str | None:
         return _scrub(value)
+
+
+class ResolveTaskIncidentCommand(BaseModel):
+    """Command input for marking a historical FAILED task incident resolved without deleting history."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: TaskId
+    reason: str = Field(min_length=1, max_length=500)
+    superseded_by_task_id: TaskId | None = None
+    auth_context: TrustedAuthContext
+    timestamp: datetime | None = None
+    correlation_id: str | None = None
+
+    @field_validator("timestamp")
+    @classmethod
+    def _validate_optional_ts(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        return validate_aware_datetime(value, "timestamp")
+
+
+class ResolveTaskIncidentResponse(BaseModel):
+    """Outcome DTO returned after resolving an incident on a historical FAILED task."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: TaskId
+    status: TaskStatus
+    incident_resolved: bool
+    resolution_reason: str
+    resolved_by: str
+    resolved_at: str
+    superseded_by_task_id: TaskId | None = None
+    audit_event_id: str
+    already_resolved: bool = False
 
 
 class GetWorkerStatusQuery(BaseModel):
@@ -872,6 +909,8 @@ class MissionControlOverviewDTO(BaseModel):
     waiting_approval_tasks: int = Field(ge=0)
     blocked_tasks: int = Field(ge=0)
     failed_tasks: int = Field(ge=0)
+    open_failed_tasks: int = Field(default=0, ge=0)
+    resolved_failed_tasks: int = Field(default=0, ge=0)
     completed_tasks: int = Field(ge=0)
     total_tasks: int = Field(ge=0)
     active_agents_count: int = Field(ge=0)
@@ -957,6 +996,8 @@ __all__ = [
     "QaResultDTO",
     "RequestInterruptCommand",
     "RequestInterruptResponse",
+    "ResolveTaskIncidentCommand",
+    "ResolveTaskIncidentResponse",
     "ResourceBreakdownItemDTO",
     "ResourceLedgerItemDTO",
     "ResourceUsageDTO",

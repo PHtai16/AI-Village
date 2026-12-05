@@ -16,7 +16,8 @@ export function AppShell({ activeRoute, children }) {
   const prevCountsRef = useRef(null);
   const isFullBleed = activeRoute === 'village';
 
-  const incidentCount = (overview?.blocked_tasks ?? 0) + (overview?.failed_tasks ?? 0);
+  const incidentCount =
+    (overview?.blocked_tasks ?? 0) + (overview?.open_failed_tasks ?? overview?.failed_tasks ?? 0);
 
   useEffect(() => {
     if (!overview) return;
