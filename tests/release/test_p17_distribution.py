@@ -27,7 +27,9 @@ def test_p17_01_launcher_doctor_checks_required_optional_dotenv_and_cli(
         "# Comment line\n"
         "AI_VILLAGE_API_PORT=9100\n"
         "QUOTED_VAL=\"hello_world\"\n"
-        "EXISTING_VAR=from_file\n",
+        "EXISTING_VAR=from_file\n"
+        "EMPTY_KEY=\n"
+        "EMPTY_QUOTED=\"\"\n",
         encoding="utf-8",
     )
     fake_env: dict[str, str] = {"EXISTING_VAR": "preserve_existing"}
@@ -35,6 +37,8 @@ def test_p17_01_launcher_doctor_checks_required_optional_dotenv_and_cli(
     assert set(loaded) == {"AI_VILLAGE_API_PORT", "QUOTED_VAL"}
     assert fake_env["EXISTING_VAR"] == "preserve_existing"
     assert fake_env["QUOTED_VAL"] == "hello_world"
+    assert "EMPTY_KEY" not in fake_env
+    assert "EMPTY_QUOTED" not in fake_env
 
     # Happy path with stubbed checkers
     report_ok = launcher.run_doctor(
@@ -253,3 +257,17 @@ def test_p17_04_deterministic_release_packager_verification_tamper_and_secret_fa
     subprocess.run(["git", "add", "src/leak.py"], cwd=str(repo), check=True, capture_output=True)
     with pytest.raises(release.ReleaseSecurityError, match="OPENAI_OR_PREFIXED_KEY"):
         release.build_release_package(repo_root=repo, output_dir=tmp_path / "rel3", version="0.17.0")
+
+
+def test_p17_release_version_metadata_aligned() -> None:
+    """Verify pyproject.toml, ui/package.json, release CLI default, and API app share 0.17.0."""
+    import tomllib
+    from api.app import create_api_app
+
+    pyproject_data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    ui_pkg = json.loads((REPO_ROOT / "ui" / "package.json").read_text(encoding="utf-8"))
+    expected = release.build_parser().get_default("version")
+    assert expected == "0.17.0"
+    assert pyproject_data["project"]["version"] == expected
+    assert ui_pkg["version"] == expected
+    assert create_api_app(owns_container=False).version == expected

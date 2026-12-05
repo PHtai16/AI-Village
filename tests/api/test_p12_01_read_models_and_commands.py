@@ -381,3 +381,14 @@ def test_p12_01_settings_persist_across_container_restart(tmp_path: Path) -> Non
             assert loaded.json()["default_model_id"] == "gemini-pro"
     finally:
         shutdown_application(c2)
+
+
+def test_p12_01_missing_task_404_has_clean_unquoted_message_and_version(api_bundle) -> None:
+    """Verify KeyError 404 responses unwrap single-string messages and API version equals 0.17.0."""
+    _container, client, _cfg = api_bundle
+    assert client.app.version == "0.17.0"
+    res = client.get("/api/v1/tasks/task_0000000000000000")
+    assert res.status_code == 404
+    detail = res.json()["detail"]
+    assert detail["error_code"] == "NOT_FOUND"
+    assert detail["message"] == "Task 'task_0000000000000000' not found."

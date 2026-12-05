@@ -109,6 +109,8 @@ def load_dotenv_safe(
             if not key:
                 continue
             val = _strip_matching_quotes(val_raw.strip())
+            if not val.strip():
+                continue
             if target.get(key, "").strip():
                 continue
             target[key] = val

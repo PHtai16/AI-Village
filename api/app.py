@@ -123,7 +123,7 @@ def create_api_app(
 
     app = FastAPI(
         title="AI Village Mission Control API",
-        version="0.12.0",
+        version="0.17.0",
         lifespan=lifespan,
     )
     app.state.background_executor = bg_executor

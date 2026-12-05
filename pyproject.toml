@@ -1,6 +1,6 @@
 [project]
 name = "ai-village"
-version = "0.1.0"
+version = "0.17.0"
 description = "AI Village governed multi-agent orchestration runtime"
 requires-python = ">=3.11"
 dependencies = [

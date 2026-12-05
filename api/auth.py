@@ -209,7 +209,11 @@ def map_domain_exception(exc: Exception) -> HTTPException:
     if isinstance(exc, TransitionError):
         return HTTPException(status_code=409, detail={"error_code": exc.error_code, "message": redact_secrets(exc.message)})
     if isinstance(exc, (EntityNotFoundError, KeyError)):
-        return HTTPException(status_code=404, detail={"error_code": "NOT_FOUND", "message": redact_secrets(str(exc))})
+        if isinstance(exc, KeyError) and len(exc.args) == 1 and isinstance(exc.args[0], str):
+            raw_message = exc.args[0]
+        else:
+            raw_message = getattr(exc, "message", str(exc))
+        return HTTPException(status_code=404, detail={"error_code": "NOT_FOUND", "message": redact_secrets(raw_message)})
     if isinstance(exc, (DuplicateEntityError, StaleStateError)):
         return HTTPException(status_code=409, detail={"error_code": exc.error_code, "message": redact_secrets(exc.message)})
     if isinstance(exc, SecretViolationError):
