@@ -1268,3 +1268,18 @@ Tests / Evidence:
 - Audit Playwright Chromium trên `27/27` route & tab live cổng `8000`: `PAGE_ERRORS=0`, `HTTP_ERRORS=0`, `REQ_FAILURES=0`, `OVERFLOW_ROUTES=[]`, `IDLE_SSE_GROWTH_4S=0` (`69409 -> 69409`), `OPEN_INTERRUPT_INCIDENTS=[]`, `ACTIVE_NON_TERMINAL_CAMPAIGNS=[]`, và `0` cảnh báo Three.js (`THREE.Clock` / `PCFSoftShadowMap`).
 Blocking issue: Các biến khóa API đa mô hình vẫn chưa cấu hình trên máy trạm (`BLOCKED_BY_ENVIRONMENT`); headless ANGLE WebGL phát `4` dòng `GL Driver Message: GPU stall due to ReadPixels` khi đọc pixel chụp ảnh màn hình trên `#/village`.
 Next: Hệ thống vận hành sạch cảnh báo giả và ổn định SSE idle (`delta=0`), sẵn sàng nhận tác vụ người dùng mới, chạy Wave 4 hoặc khởi động **PHASE 17 (`P17.01`)**.
+
+### Huấn luyện Wave 4 trên trần `240s` (`2026-12-06`)
+ID: P16.5-TRAINING-WAVE-4
+Status: DONE (`LIVE_WAVE_4_VERIFIED_9_OF_9`)
+Scope: `docs/reviews/PHASE_16_5_TRAINING_WAVE_4_REPORT.md`, `docs/PROGRESS.md` (không sửa mã nguồn ứng dụng kể từ `25cbf4e`).
+Commit target: `docs(learning): record Wave 4 training execution, capability gains, and evidence report`
+Acceptance:
+- Nạp `6` tài liệu chuẩn mới vào Knowledge Vault (`knw_0ddf6b7bfc624e34`, `knw_3f638bd32e6041a7`, `knw_c65052b96f8e4383`, `knw_f8e43eec5272483d`, `knw_559e3d08ff724a85`, `knw_658a6bc13cea4f88`) phục vụ các năng lực L2–L7 còn thiếu.
+- Hoàn tất `Wave 4A` (`cmp_a6cd5c4a055b44`, `4/4 COMPLETED`, `154338` tokens), `Wave 4B` (`cmp_9df5b975e1b044`, `4/4 COMPLETED`, `156238` tokens) và `Wave 4C` DAG 3 bước `IT -> Resources -> QA` (`task_23ab57f153184006`, `3/3` bước, `114322` tokens, `2` handoff `ACKNOWLEDGED`), đạt tỷ lệ `9/9 COMPLETED` / `VERIFIED_PASS` với `0` lỗi và `0` timeout.
+- Chạy `extract-skills` và `assess` đưa ma trận `29` năng lực từ `MASTERED=6, VERIFIED=10, IN_PROGRESS=4, MISSING_SKILL=9` lên `MASTERED=6, VERIFIED=19, IN_PROGRESS=1, MISSING_SKILL=3` (`25/29` đạt chuẩn, `+9 VERIFIED`), tạo `2` ứng viên skill mới là `skill_complex_conflict_resolution@1.0.0` và `skill_service_docx_report_delivery@1.0.0` ở trạng thái `CANDIDATE` cùng `skill_it_python_pytest_authoring@1.0.0`, đồng thời giữ nguyên chi phí USD `null`.
+Tests / Evidence:
+- Nhật ký thực thi live Wave 4A/4B/4C, ma trận `capabilities`, bảng `learning_experiences`, `resource_ledger_entries` và `GET /api/v1/overview` ghi nhận `completed_tasks=39`, `total_tasks=64`, `open_failed_tasks=0`, `queued_tasks=0`, `pending_approvals_count=0`, `it.backend_architect` chuyển phiên sang `CLOSED`.
+- Báo cáo chi tiết tại `docs/reviews/PHASE_16_5_TRAINING_WAVE_4_REPORT.md`; kiểm chứng `git diff --check` thoát mã `0`.
+Blocking issue: Các biến khóa API đa mô hình vẫn chưa cấu hình trên máy trạm (`BLOCKED_BY_ENVIRONMENT`); còn `4` năng lực chưa đạt `VERIFIED` là `it_sqlite_schema_query`, `it_infra_diagnostics`, `it_reliability_recovery` và `skill_transfer_evaluation`.
+Next: Chạy Wave 5 hoàn thiện `4` năng lực cuối cùng hoặc rà soát/benchmark `3` skill `CANDIDATE` trước khi sang **PHASE 17 (`P17.01`)**.
