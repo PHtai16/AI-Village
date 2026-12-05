@@ -1,5 +1,6 @@
 """Unit tests for the minimal Antigravity CLI adapter (mocked subprocess I/O)."""
 
+import io
 from pathlib import Path
 import subprocess
 from typing import Any
@@ -10,6 +11,7 @@ from pydantic import ValidationError
 from engines.antigravity import (
     AntigravityAdapter,
     AntigravityHandshakeRequest,
+    AntigravityStreamRequest,
     discover,
     format_command_summary,
     redact_secrets,
@@ -194,13 +196,15 @@ def test_handshake_without_usage_marks_telemetry_unavailable(
 
 
 @pytest.mark.parametrize(
-    ("returncode", "stderr", "expected_code", "expected_retryable"),
+    ("returncode", "stderr", "expected_status", "expected_code", "expected_source", "expected_retryable"),
     [
-        (2, "Error: unknown flag: --bogus", "UNSUPPORTED_ARGUMENT", False),
-        (1, "Error: user is unauthenticated, please login", "AUTH_ERROR", False),
-        (1, "Error: quota exceeded for project", "QUOTA_EXCEEDED", False),
-        (1, "HTTP 429 Too Many Requests: rate limit hit", "RATE_LIMITED", True),
-        (1, "Internal backend error", "PROVIDER_ERROR", False),
+        (2, "Error: unknown flag: --bogus", "FAILED", "UNSUPPORTED_ARGUMENT", "cli", False),
+        (1, "Error: user is unauthenticated, please login", "FAILED", "AUTH_ERROR", "provider", False),
+        (1, "Error: quota exceeded for project", "FAILED", "QUOTA_EXCEEDED", "provider", False),
+        (1, "HTTP 429 Too Many Requests: rate limit hit", "FAILED", "RATE_LIMITED", "provider", True),
+        (1, "[agy] print timeout after 2m0s with turn in progress; returning partial output", "TIMED_OUT", "TIMED_OUT", "cli", False),
+        (1, "context deadline exceeded while awaiting response", "TIMED_OUT", "TIMED_OUT", "provider", False),
+        (1, "Internal backend error", "FAILED", "PROVIDER_ERROR", "provider", False),
     ],
 )
 def test_handshake_error_classification(
@@ -208,10 +212,12 @@ def test_handshake_error_classification(
     fake_workspace: Path,
     returncode: int,
     stderr: str,
+    expected_status: str,
     expected_code: str,
+    expected_source: str,
     expected_retryable: bool,
 ) -> None:
-    """Verify CLI failures normalize into expected error codes without infinite retry."""
+    """Verify CLI failures normalize into expected error codes, status, and error sources."""
 
     def runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         if "--version" in cmd:
@@ -224,10 +230,59 @@ def test_handshake_error_classification(
     res = adapter.handshake(
         AntigravityHandshakeRequest(prompt="ping", workspace_path=str(fake_workspace))
     )
-    assert res.status == "FAILED"
+    assert res.status == expected_status
     assert res.error is not None
     assert res.error.error_code == expected_code
+    assert res.error.error_source == expected_source
     assert res.error.retryable is expected_retryable
+
+
+def test_stream_task_classifies_cli_print_timeout_exit_as_timed_out(
+    fake_agy_binary: Path,
+    fake_workspace: Path,
+) -> None:
+    """When CLI exits non-zero with 'print timeout after 2m0s', stream_task returns TIMED_OUT."""
+
+    class _StreamProc:
+        def __init__(self) -> None:
+            self.stdout = io.StringIO("")
+            self.stderr = io.StringIO("[agy] print timeout after 2m0s with turn in progress; returning partial output\n")
+            self.returncode: int | None = None
+            self.pid = 43210
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def wait(self, timeout: float | None = None) -> int:
+            del timeout
+            self.returncode = 1
+            return 1
+
+    def runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "--version" in cmd:
+            return _completed(cmd, 0, stdout="1.5.15\n")
+        if "--help" in cmd:
+            return _completed(cmd, 0, stderr="--print --print-timeout --output-format stream-json --sandbox --mode")
+        raise AssertionError(f"Unexpected runner command: {cmd}")
+
+    adapter = AntigravityAdapter(
+        cli_path=str(fake_agy_binary),
+        runner=runner,
+        popen_factory=lambda *_args, **_kwargs: _StreamProc(),
+    )
+    res = adapter.stream_task(
+        AntigravityStreamRequest(
+            prompt="hello",
+            workspace_path=str(fake_workspace),
+            timeout_seconds=240,
+            require_sandbox=True,
+        )
+    )
+    assert res.status == "TIMED_OUT"
+    assert res.error is not None
+    assert res.error.error_code == "TIMED_OUT"
+    assert res.error.error_source == "cli"
+    assert res.error.retryable is False
 
 
 def test_handshake_handles_missing_binary_invalid_json_timeout_and_oserror(

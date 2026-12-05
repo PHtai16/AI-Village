@@ -648,3 +648,86 @@ def test_recommend_next_capabilities_prioritizes_missing_and_in_progress_over_ve
     ids = [c.capability_id for c in fallback_it]
     assert "it_infra_diagnostics" not in ids
     assert "file_workspace_handling" in ids
+
+
+# ---------------------------------------------------------------------------
+# Fix #5 (Post-Wave-3 Incident Diagnosis): 240s Worker Timeout Ceiling
+# ---------------------------------------------------------------------------
+
+
+def test_role_and_specialist_manifests_raise_timeout_to_240_preserving_zero_tools() -> None:
+    """All 9 role YAMLs and 13 R1 specialists declare timeout_seconds=240 while keeping tools.allowed=[]."""
+    import json
+    from core.agents.loader import load_agent_manifest_file
+
+    role_paths = sorted((REPO_ROOT / "agents" / "roles").glob("*/agent.yaml"))
+    assert len(role_paths) == 9
+    for path in role_paths:
+        manifest = load_agent_manifest_file(path, allowed_root=REPO_ROOT / "agents")
+        assert manifest.limits.timeout_seconds == 240, f"{path} expected 240s"
+        assert manifest.tools.allowed == [], f"{path} mutated tools.allowed unexpectedly"
+
+    roster_path = REPO_ROOT / "engines" / "antigravity" / "specialist_roster_r1.json"
+    raw_specialists = json.loads(roster_path.read_text(encoding="utf-8"))
+    assert len(raw_specialists) == 13
+    for spec in raw_specialists:
+        assert spec["limits"]["timeout_seconds"] == 240
+        assert spec["tools"]["allowed"] == []
+
+
+def test_execute_campaign_task_and_api_default_honor_240s_timeout_ceiling(app_bundle: Any) -> None:
+    """Campaign API defaults to 240s and coordinator honors 240s while clamping above manifest cap."""
+    from api.routes_learning import execute_campaign_task_via_coordinator
+    from core.learning.models import CampaignLimits, LearningCampaignRecord, LearningCampaignTaskRecord
+    from core.runtime.coordinator import PipelineExecutionResult
+
+    container, client = app_bundle
+    # 1. Default POST /learning/campaigns uses 240s step_timeout_seconds
+    created = client.post(
+        "/api/v1/learning/campaigns",
+        json={
+            "title": "Timeout Default Check",
+            "target_departments": ["it"],
+            "auto_generate_wave": False,
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["campaign"]["limits"]["step_timeout_seconds"] == 240.0
+
+    # 2. Campaign executor passes 240s through and clamps 500s down to manifest 240s
+    seen_timeouts: list[float] = []
+
+    class _SpyCoord:
+        def execute_pipeline(self, req: Any) -> PipelineExecutionResult:
+            seen_timeouts.append(float(req.timeout_seconds))
+            return PipelineExecutionResult(
+                task_id="task_spy_240",
+                run_id="run_spy_240",
+                correlation_id="corr-spy-240",
+                task_status="COMPLETED",
+                qa_status="VERIFIED_PASS",
+                artifact_ids=[],
+            )
+
+    container.coordinator = _SpyCoord()
+    for requested_s in (240.0, 500.0):
+        camp = LearningCampaignRecord(
+            campaign_id=f"cmp_spy_{int(requested_s)}",
+            title="Spy Campaign",
+            goal="Verify timeout clamping.",
+            target_departments=["it"],
+            limits=CampaignLimits(step_timeout_seconds=requested_s),
+            created_by="operator.alice",
+        )
+        t_item = LearningCampaignTaskRecord(
+            campaign_task_id=f"ctk_spy_{int(requested_s)}",
+            campaign_id=camp.campaign_id,
+            department="it",
+            capability_id="it_debugging_root_cause",
+            dedup_fingerprint=f"fp_spy_{int(requested_s)}",
+            title="Spy IT task",
+            prompt="Reply cleanly.",
+        )
+        execute_campaign_task_via_coordinator(container, camp, t_item, _op_auth())
+
+    assert seen_timeouts == [240.0, 240.0]

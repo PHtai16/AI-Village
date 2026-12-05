@@ -480,7 +480,7 @@ def test_regression_preflight_failed_pending_run_cleanly_terminalizes_without_cl
         res = c.coordinator.execute_pipeline(
             PipelineExecutionRequest(
                 prompt="Request exceeding worker manifest timeout cap",
-                timeout_seconds=150.0,
+                timeout_seconds=300.0,
                 auth_context=auth,
                 timestamp=_utc(12, 0),
             )

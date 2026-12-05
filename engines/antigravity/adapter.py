@@ -191,6 +191,18 @@ def _classify_cli_error(exit_code: int | None, stdout: str, stderr: str) -> Anti
                     retry_after_seconds = parsed_delay
             except ValueError:
                 retry_after_seconds = None
+    elif any(
+        tok in lowered
+        for tok in (
+            "print timeout after",
+            "timed out",
+            "context deadline exceeded",
+            "deadline exceeded",
+        )
+    ):
+        code = "TIMED_OUT"
+        error_source = "cli" if "print timeout" in lowered else "provider"
+        retryable = False
     else:
         code = "PROVIDER_ERROR"
         error_source = "provider"
@@ -250,7 +262,7 @@ def normalize_result(
     if exit_code != 0:
         err = _classify_cli_error(exit_code, stdout, stderr)
         return AntigravityHandshakeResult(
-            status="FAILED",
+            status="TIMED_OUT" if err.error_code == "TIMED_OUT" else "FAILED",
             executable_path=executable_path,
             version=version,
             command_summary=summary,
@@ -1142,12 +1154,12 @@ class AntigravityAdapter:
                 redacted_stderr=outcome.redacted_stderr,
             )
         elif outcome.exit_code != 0:
-            status = "FAILED"
             error = _classify_cli_error(
                 outcome.exit_code,
                 outcome.redacted_stdout_diagnostics,
                 outcome.redacted_stderr,
             )
+            status = "TIMED_OUT" if error.error_code == "TIMED_OUT" else "FAILED"
         elif not parser.completion_event_received:
             status = "FAILED"
             if parser.final_provider_status is not None and parser.final_provider_status != "SUCCESS":

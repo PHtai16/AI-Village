@@ -1218,3 +1218,21 @@ Acceptance:
 Tests / Evidence: Kiểm chứng 12 ca mới tại `tests/learning/test_wave3_operational_fixes.py` (`12 passed`) cùng kiểm chứng toàn kho `python -m pytest -q` và `git diff --check` chạy ngay sau lần sửa cuối (giữ nguyên toàn bộ 13 bản ghi `PENDING` trên `.runtime/ai_village.db` để người vận hành tự xử lý).
 Blocking issue: Kiểm chứng live đa mô hình ngoài Antigravity CLI vẫn giữ trạng thái `BLOCKED_BY_ENVIRONMENT` do các khóa API mở rộng chưa cấu hình.
 Next: Người vận hành từ chối trực tiếp `skill_complex_conflict_synthesis` và `skill_cross_dept_multi_step_delivery` trong 1 bước tại Approval Center rồi chạy Wave 4 hoặc bắt đầu **PHASE 17 (`P17.01`)**.
+
+### Chẩn đoán `Sự cố: 18` & Vá phân loại `TIMED_OUT` + Nâng trần Worker `240s` (`2026-12-06`)
+ID: P16.5-TIMEOUT-CEILING-240
+Status: DONE (`OFFLINE_FULL_SUITE_VERIFIED` + `LIVE_COLLAB_RETRY_VERIFIED`)
+Scope: `engines/antigravity/adapter.py`, `agents/roles/*/agent.yaml` (`9` role), `engines/antigravity/specialist_roster_r1.json` (`13` chuyên gia R1), `api/routes_learning.py`, `api/learning_cli.py`, `tests/engines/test_antigravity_adapter_unit.py`, `tests/learning/test_wave3_operational_fixes.py`, `tests/runtime/test_phase_11_5_runtime_fixes.py`, `docs/PROGRESS.md` (giữ nguyên `tools.allowed: []`, dữ liệu lịch sử bất biến và `PHASE 17` chưa triển khai).
+Commit target: `fix(runtime): raise worker timeout ceiling to 240s and classify cli print timeouts as TIMED_OUT`
+Acceptance:
+- Đối soát `ui/src/components/LiveOpsStrip.jsx` và `.runtime/ai_village.db`: chỉ số `Sự cố: 18` là tổng tích lũy lịch sử `failed_tasks=18` (`blocked_tasks=0`, `interrupt_incidents` mở `=0` / `5 RESOLVED`, `resource_threshold_alerts=0`). Toàn bộ `18/18` tác vụ `FAILED` đều do chạm ngưỡng `120s` của CLI (`10` ca Wave 1/Wave 2A đã vá nguyên nhân tool lặp ở `425203b`/`9575a09`, `8` ca Wave 2/3 chạm trần `120s` khi chạy đơn lượt hoặc DAG).
+- Cập nhật `_classify_cli_error` và các nhánh exit khác `0` tại `engines/antigravity/adapter.py` để phân loại `"print timeout after"`, `"timed out"`, `"context deadline exceeded"` thành `TIMED_OUT` (`error_source='cli'` cho print timeout) thay vì `PROVIDER_ERROR`.
+- Nâng giới hạn `timeout_seconds` từ `120` lên `240` trên toàn bộ `9` manifest vai trò (`agents/roles/*/agent.yaml`), `13` chuyên gia R1 (`engines/antigravity/specialist_roster_r1.json`), đường dẫn điều phối học tập (`api/routes_learning.py` bỏ kẹp `120.0`, mặc định `240.0`) và mặc định `--timeout 240.0` tại `api/learning_cli.py`.
+- Bảo toàn lịch sử bất biến trên SQLite, đồng bộ `agent_registry` theo đúng quy trình `update_agent` có kiểm soát phê duyệt trên `.runtime/ai_village.db` (nâng `22/22` worker/specialist lên bản ghi revision `2` với `timeout_seconds=240`, giữ nguyên `core.master` revision `1` / `180s` và `13` yêu cầu `skill.activate` đang `PENDING`) và kiểm thử lại trực tiếp kịch bản `governance_optimization`.
+Tests / Evidence:
+- `tests/engines/test_antigravity_adapter_unit.py` + `tests/learning/test_wave3_operational_fixes.py`: `28 passed in 34.72s`; `tests/runtime/test_phase_11_5_runtime_fixes.py`: `6 passed in 12.04s`.
+- Toàn bộ bộ test offline `python -m pytest -q`: `462 passed, 54 skipped in 462.55s` và `git diff --check` trả về mã `0` sau chỉnh sửa cuối cùng.
+- Đồng bộ `agent_registry` trên `.runtime/ai_village.db`: `9/9` role YAML đạt `IN_SYNC`, `22/22` worker/specialist ở mức `timeout_seconds=240` với `tools.allowed=[]`, `PENDING` approvals giữ nguyên `13`.
+- Chạy lại live `governance_optimization` (`task_64e29e6c6ac544d4`): `COMPLETED` (`3/3` bước, `3` artifact, `2` handoff `ACKNOWLEDGED`, `exp_cc2a547524f34b` đạt `SUCCESSFUL`/`VERIFIED_PASS`, `duration_ms=340332`, `total_tokens=122497`, `error_signatures=[]`).
+Blocking issue: Các biến khóa API đa mô hình vẫn chưa cấu hình trên máy trạm (`BLOCKED_BY_ENVIRONMENT`).
+Next: Người vận hành giữ nguyên hoặc xử lý `13` yêu cầu `skill.activate` đang `PENDING` và `4` tác vụ `QUEUED` Wave 2 nếu muốn, rồi tiếp tục Wave 4 hoặc **PHASE 17 (`P17.01`)**.

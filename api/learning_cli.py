@@ -166,7 +166,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--goal", default="Practice priority non-mastered capabilities across departments.", help="Campaign goal.")
     p_plan.add_argument("--departments", default="", help="Comma-separated department IDs.")
     p_plan.add_argument("--max-tasks", type=int, default=6, help="Max tasks per wave.")
-    p_plan.add_argument("--timeout", type=float, default=120.0, help="Per-step timeout seconds.")
+    p_plan.add_argument("--timeout", type=float, default=240.0, help="Per-step timeout seconds (default: 240.0).")
     p_plan.add_argument(
         "--track",
         choices=("standard", "academic_research"),
@@ -187,7 +187,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_train.add_argument("--max-retries", type=int, default=1, help="Max retries per task.")
     p_train.add_argument("--max-failures", type=int, default=2, help="Auto-pause consecutive failures limit.")
     p_train.add_argument("--max-failure-rate", type=float, default=0.6, help="Wave failure rate threshold (0.0 < r <= 1.0).")
-    p_train.add_argument("--timeout", type=float, default=120.0, help="Per-step timeout seconds (max 120 for R1 roles).")
+    p_train.add_argument("--timeout", type=float, default=240.0, help="Per-step timeout seconds (default: 240.0).")
     p_train.add_argument("--max-tokens", type=int, default=None, help="Optional token budget ceiling per wave.")
     p_train.add_argument(
         "--track",

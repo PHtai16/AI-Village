@@ -66,5 +66,5 @@ permissions:
     - "code.exec_custom"
 
 limits:
-  timeout_seconds: 120
+  timeout_seconds: 240
   max_retries: 1
