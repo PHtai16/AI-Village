@@ -140,8 +140,10 @@ def test_top_level_directories_exist_with_clean_boundaries() -> None:
             "auth.py",
             "bootstrap.py",
             "realtime.py",
+            "routes_learning.py",
             "routes_mission.py",
             "routes_resources.py",
+            "learning_cli.py",
             "schemas.py",
         }
     ]
@@ -198,6 +200,7 @@ def test_top_level_directories_exist_with_clean_boundaries() -> None:
         core_root / "departments",
         core_root / "skills",
         core_root / "optimization",
+        core_root / "learning",
     }
     unexpected_core_py = [
         p.relative_to(core_root).as_posix()

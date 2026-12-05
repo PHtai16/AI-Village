@@ -21,6 +21,9 @@ from core.governance.approvals import ApprovalService
 from core.governance.evaluator import PolicyEvaluator, build_default_policy_rules
 from core.governance.manager import PermissionManager
 from core.governance.models import TrustedAuthContext
+from core.learning.capabilities import CapabilityRegistryService
+from core.learning.campaigns import LearningCampaignService
+from core.learning.experience import ExperienceCaptureService
 from core.optimization.cleanup import PostTaskCleanupService
 from core.optimization.scheduler import ExecutionSchedulerService
 from core.orchestration.delivery import CollaborationDeliveryService
@@ -78,6 +81,7 @@ class ApplicationOverrides:
     extra_adapters: Sequence[EngineAdapter] = ()
     default_connections: Sequence[EngineConnectionRef] | None = None
     retrospective_compiler_on_cleanup: bool = False
+    run_process_reconciler_on_startup: bool = False
     command_runner: Any | None = None
     http_fetcher: Any | None = None
     search_backend: Any | None = None
@@ -120,6 +124,9 @@ class ApplicationContainer:
     skill_service: SkillLifecycleService
     flow_library: FlowLibraryService
     process_reconciler: ProcessLearningReconciler
+    capability_registry: CapabilityRegistryService
+    experience_capture: ExperienceCaptureService
+    learning_campaigns: LearningCampaignService
     startup_recovery: StartupRecoveryService
     coordinator: ApplicationCoordinator
     unified_runtime: UnifiedAgentRuntime
@@ -464,6 +471,44 @@ def build_application_container(
         cleanup_store=store.cleanup,
         process_service=process_service,
     )
+
+    def _read_provider_ready_map() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for report in provider_manager.list_connection_health():
+            prev = out.get(report.provider_id)
+            ready_flag = bool(report.healthy) or (bool(prev and prev.get("ready")))
+            out[report.provider_id] = {
+                "ready": ready_flag,
+                "reason": report.detail,
+                "credential_status": report.credential_status,
+                "connection_count": (prev["connection_count"] + 1) if prev else 1,
+            }
+        return out
+
+    capability_registry = CapabilityRegistryService(
+        repo=store.learning,
+        journal=store.events,
+        agent_registry_repo=agent_registry,
+        skills_repo=store.skills,
+        tool_registry=tool_registry,
+        provider_status_reader=_read_provider_ready_map,
+    )
+    experience_capture = ExperienceCaptureService(
+        repo=store.learning,
+        journal=store.events,
+        process_service=process_service,
+        flow_library=flow_library,
+        knowledge_vault=evidence_vault,
+        capability_registry=capability_registry,
+        resources_repo=store.resources,
+        retrospective_repo=store.process,
+        artifact_repo=artifact_vault,
+        evidence_repo=evidence_vault,
+    )
+    learning_campaigns = LearningCampaignService(
+        repo=store.learning,
+        journal=store.events,
+    )
     startup_recovery = StartupRecoveryService(
         task_reader=store.tasks,
         run_reader=store.runs,
@@ -486,7 +531,7 @@ def build_application_container(
             schema_version=schema_version,
             hydrated_connections_count=len(engine_registry.connections.list_connections()),
             run_incomplete_cleanups=True,
-            run_process_reconciler=False,
+            run_process_reconciler=ovr.run_process_reconciler_on_startup,
         )
 
     coordinator = ApplicationCoordinator(
@@ -519,6 +564,7 @@ def build_application_container(
         process_reconciler=process_reconciler,
         provider_manager=provider_manager,
         deliverable_renderer=render_deliverable_bytes,
+        experience_capture_hook=experience_capture.capture_from_task_outcome,
     )
     unified_runtime = UnifiedAgentRuntime(coordinator=coordinator)
     command_service = ApplicationCommandService(coordinator=coordinator)
@@ -591,6 +637,9 @@ def build_application_container(
         skill_service=skill_service,
         flow_library=flow_library,
         process_reconciler=process_reconciler,
+        capability_registry=capability_registry,
+        experience_capture=experience_capture,
+        learning_campaigns=learning_campaigns,
         startup_recovery=startup_recovery,
         coordinator=coordinator,
         unified_runtime=unified_runtime,

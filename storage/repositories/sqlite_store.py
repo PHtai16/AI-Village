@@ -1597,6 +1597,7 @@ class SQLiteRepositoryStore:
         from storage.repositories.flow_repo import SQLiteFlowLibraryRepository
         from storage.repositories.handoff_repo import SQLiteWorkerHandoffRepository
         from storage.repositories.interrupt_repo import SQLiteInterruptRepository
+        from storage.repositories.learning_repo import SQLiteLearningRepository
         from storage.repositories.lifecycle_repo import SQLiteLifecycleRepository
         from storage.repositories.planning_repo import SQLitePlanRepository
         from storage.repositories.process_repo import SQLiteProcessRepository
@@ -1627,6 +1628,7 @@ class SQLiteRepositoryStore:
         self.interrupts = SQLiteInterruptRepository(self)
         self.tools = SqliteToolRepository(self)
         self.flows = SQLiteFlowLibraryRepository(self)
+        self.learning = SQLiteLearningRepository(self)
 
     @property
     def config(self) -> SQLiteConfig:

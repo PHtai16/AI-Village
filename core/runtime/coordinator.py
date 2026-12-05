@@ -180,6 +180,7 @@ class ApplicationCoordinator:
         provider_manager: ProviderManagementService | None = None,
         meeting_coordinator: Any = None,
         deliverable_renderer: Callable[..., Any] | None = None,
+        experience_capture_hook: Callable[..., Any] | None = None,
         runtime_id: str = "ai_village.unified_v1",
     ) -> None:
         """Bind Coordinator exclusively through injected ports and domain services."""
@@ -212,6 +213,7 @@ class ApplicationCoordinator:
         self._providers = provider_manager
         self._meeting_coordinator = meeting_coordinator
         self._deliverable_renderer = deliverable_renderer
+        self._experience_capture_hook = experience_capture_hook
         self._runtime_id = runtime_id
 
         self._handle_lock = threading.Lock()
@@ -1691,6 +1693,25 @@ class ApplicationCoordinator:
 
         latest_t = self._tasks.get_task(task_id)
         latest_r = self._runs.get_run(run_id)
+        if self._experience_capture_hook is not None and latest_t is not None:
+            try:
+                self._experience_capture_hook(
+                    task_id=task_id,
+                    run_id=run_id,
+                    task_title=latest_t.title or task_id,
+                    task_description=latest_t.description or "",
+                    task_status=latest_t.status,
+                    provider_id=request.provider_id,
+                    model_id=request.model_id,
+                    qa_status=qa_evidence.verification_status if qa_evidence is not None else "UNKNOWN",
+                    retrospective_id=retro_id,
+                    error_code=error_code,
+                    error_message=error_message,
+                    auth_context=auth_context,
+                    timestamp=self._next_ts(floor=cleanup_ts),
+                )
+            except Exception as exc:
+                logger.warning("Non-fatal experience capture error for task '%s': %s", task_id, exc)
         return (
             latest_t.status if latest_t else target_task_status,  # type: ignore[return-value]
             latest_r.status if latest_r else target_run_status,
@@ -3300,6 +3321,23 @@ class ApplicationCoordinator:
             auth_context=request.auth_context,
             timestamp=self._next_ts(floor=ts),
         )
+        if self._experience_capture_hook is not None:
+            try:
+                cancelled_task = self._tasks.get_task(task_id)
+                self._experience_capture_hook(
+                    task_id=task_id,
+                    run_id=run_id,
+                    task_title=(cancelled_task.title if cancelled_task else task_id) or task_id,
+                    task_description=(cancelled_task.description if cancelled_task else "") or "",
+                    task_status=(cancelled_task.status if cancelled_task else "CANCELLED"),
+                    qa_status="CANCELLED",
+                    error_code="TASK_CANCELLED",
+                    error_message=request.reason,
+                    auth_context=request.auth_context,
+                    timestamp=self._next_ts(floor=ts),
+                )
+            except Exception as exc:
+                logger.warning("Non-fatal cancel experience capture error for task '%s': %s", task_id, exc)
         self._interrupts.resolve_interrupt(
             InterruptResolveRequest(
                 incident_id=incident.incident_id,

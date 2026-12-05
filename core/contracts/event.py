@@ -147,6 +147,12 @@ EventType = Literal[
     "runtime.startup_recovery_recorded",
     "runtime.pipeline_step_recorded",
     "runtime.error",
+    "learning.experience_recorded",
+    "learning.capability_assessed",
+    "learning.campaign_created",
+    "learning.campaign_status_changed",
+    "learning.campaign_task_recorded",
+    "learning.skill_regression_detected",
 ]
 
 
