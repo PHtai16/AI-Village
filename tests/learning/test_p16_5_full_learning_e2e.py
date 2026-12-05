@@ -312,19 +312,23 @@ def test_full_17_step_learning_e2e_via_http_api(tmp_path: Path) -> None:
         assert prop["proposal_status"] == "PENDING_APPROVAL"
         approval_id = prop["approval_id"]
 
-        # 12: Human operator approves in Approval Center API, then activates skill
+        # 12: Human operator approves in Approval Center API -> settles & activates in one step
         dec_resp = client.post(
             f"/api/v1/approvals/{approval_id}/decide",
             json={"decision": "APPROVED", "reason": "Verified A/B pass and safe contract."},
         )
         assert dec_resp.status_code == 200, dec_resp.text
+        dec_data = dec_resp.json()
+        assert dec_data["status"] == "CONSUMED"
+        assert dec_data["skill_activation"]["lifecycle_status"] == "APPROVED"
+        assert dec_data["skill_activation"]["active_version"] == version
 
-        act_resp = client.post(
+        # Duplicate /activate after one-step settlement must fail closed (one-time approval consumption)
+        dup_act_resp = client.post(
             f"/api/v1/skills/{skill_id}/{version}/activate",
             json={"proposal_id": prop["proposal_id"], "approval_id": approval_id},
         )
-        assert act_resp.status_code == 200, act_resp.text
-        assert act_resp.json()["package"]["lifecycle_status"] == "APPROVED"
+        assert dup_act_resp.status_code == 409, dup_act_resp.text
 
         # 13-16: Trigger a DIFFERENT task/agent on similar non-identical prompt -> discovers, projects & uses skill
         cap_rec = c.capability_registry.get_capability(target_cap)

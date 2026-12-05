@@ -406,7 +406,7 @@ COLLABORATION_SCENARIOS: dict[str, dict[str, Any]] = {
         "scenario_id": "governance_optimization",
         "title": "[COLLAB] Resources -> HR -> Process FinOps & Skill Governance Optimization",
         "department": "qa",
-        "capability_id": "complex_conflict_synthesis",
+        "capability_id": "complex_conflict_resolution",
         "steps": [
             {
                 "step_id": "step_01_resources",

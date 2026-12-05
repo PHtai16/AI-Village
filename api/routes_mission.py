@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 import re
 import shutil
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
@@ -27,6 +27,9 @@ from api.schemas import (
 )
 from core.contracts.references import ProjectRef
 from core.contracts.identifiers import new_project_id
+from core.governance.approvals import ApprovalError
+from core.governance.manager import GovernanceAuditError, PermissionDeniedError
+from core.governance.models import TrustedAuthContext
 from core.runtime.contracts_app import (
     GetProcessHandoffStatusQuery,
     GetQaResultQuery,
@@ -40,9 +43,94 @@ from core.runtime.contracts_app import (
     SubmitTaskCommand,
 )
 from core.runtime.pipeline import PipelineExecutionRequest
+from core.skills.models import ActivateSkillRequest, SkillError
 from core.tasks.transitions import ExecutionEvidence, TransitionContext
+from engines.antigravity.diagnostics import redact_secrets
 
 logger = logging.getLogger(__name__)
+
+
+def _settle_skill_approval_if_applicable(
+    c: Any,
+    *,
+    decision_record: Any,
+    decision: Literal["APPROVED", "REJECTED"],
+    reason: str,
+    auth: TrustedAuthContext,
+    timestamp: datetime,
+) -> dict[str, Any]:
+    """Immediately activate or reject an approved/rejected ``skill.activate`` proposal when present."""
+    payload = decision_record.model_dump(mode="json")
+    approval_id = str(getattr(decision_record, "approval_id", "") or "")
+    store = getattr(c, "store", None)
+    approvals_repo = getattr(store, "approvals", None) if store is not None else None
+    skill_service = getattr(c, "skill_service", None)
+    if not approval_id or approvals_repo is None or skill_service is None:
+        return payload
+
+    approval_req = approvals_repo.get_approval(approval_id)
+    if approval_req is None or approval_req.action != "skill.activate":
+        return payload
+
+    proposals = skill_service.list_pending_skill_approvals(include_non_sensitive=True)
+    proposal = next((p for p in proposals if p.approval_id == approval_id), None)
+    if proposal is None:
+        return payload
+
+    try:
+        if decision == "APPROVED":
+            outcome = skill_service.activate_skill_version(
+                ActivateSkillRequest(
+                    proposal_id=proposal.proposal_id,
+                    approval_id=approval_id,
+                    timestamp=timestamp,
+                ),
+                auth_context=auth,
+            )
+            refreshed = approvals_repo.get_approval(approval_id)
+            if refreshed is not None:
+                payload["status"] = refreshed.status
+                payload["consumed_at"] = (
+                    refreshed.consumed_at.isoformat() if refreshed.consumed_at is not None else None
+                )
+            else:
+                payload["status"] = "CONSUMED"
+            payload["skill_activation"] = {
+                "skill_id": outcome.package.skill_id,
+                "version": outcome.package.version,
+                "proposal_id": proposal.proposal_id,
+                "lifecycle_status": outcome.package.lifecycle_status,
+                "active_version": outcome.active_pointer.active_version,
+            }
+        else:
+            pkg = skill_service.reject_skill(
+                proposal.skill_id,
+                proposal.version,
+                reason=reason,
+                auth_context=auth,
+                timestamp=timestamp,
+            )
+            payload["skill_activation"] = {
+                "skill_id": pkg.skill_id,
+                "version": pkg.version,
+                "proposal_id": proposal.proposal_id,
+                "lifecycle_status": pkg.lifecycle_status,
+                "active_version": None,
+            }
+    except (SkillError, ApprovalError, PermissionDeniedError, GovernanceAuditError, ValueError) as exc:
+        safe_msg = redact_secrets(str(exc))
+        logger.warning(
+            "Approval '%s' decided as '%s' but skill settlement failed for proposal '%s': %s",
+            approval_id,
+            decision,
+            proposal.proposal_id,
+            safe_msg,
+        )
+        payload["skill_activation_error"] = {
+            "error_code": str(getattr(exc, "error_code", type(exc).__name__)),
+            "message": safe_msg,
+        }
+    return payload
 
 
 def create_mission_router(
@@ -639,6 +727,15 @@ def create_mission_router(
                     timestamp=ts,
                     correlation_id=f"api-decide-{approval_id}",
                 )
+                if body.auto_execute:
+                    return _settle_skill_approval_if_applicable(
+                        c,
+                        decision_record=out,
+                        decision=body.decision,
+                        reason=body.reason,
+                        auth=auth,
+                        timestamp=ts,
+                    )
                 return out.model_dump(mode="json")
 
             return execute_governed_action(

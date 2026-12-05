@@ -572,13 +572,13 @@ class CapabilityRegistryService:
         limit: int = 6,
         include_mastered: bool = False,
     ) -> list[CapabilityRecord]:
-        """Select non-linear training targets respecting prerequisites while avoiding redundant re-training."""
+        """Select non-linear training targets prioritizing unverified capabilities before verified ones."""
         caps = self.list_capabilities()
         by_id = {c.capability_id: c for c in caps}
         dept_filter = {d.strip().lower() for d in departments if d and d.strip()} if departments else set()
         level_filter = set(int(l) for l in levels) if levels else set()
 
-        eligible: list[tuple[tuple[int, int, int, str], CapabilityRecord]] = []
+        eligible: list[tuple[tuple[int, int, int, int, int, str], CapabilityRecord]] = []
         for cap in caps:
             if dept_filter and cap.department.lower() not in dept_filter:
                 continue
@@ -592,9 +592,21 @@ class CapabilityRegistryService:
                 (by_id.get(pid) is not None and by_id[pid].status in {"IN_PROGRESS", "VERIFIED", "MASTERED"})
                 for pid in cap.prerequisites
             )
+            if cap.status in {"MISSING_SKILL", "UNKNOWN", "NEEDS_REFRESH", "IN_PROGRESS"}:
+                verification_bucket = 0
+            elif cap.status == "VERIFIED":
+                verification_bucket = 1
+            else:
+                verification_bucket = 2
             priority_bucket = 0 if prereqs_met else 1
+            gap_bucket = 0 if cap.status in {"MISSING_SKILL", "UNKNOWN", "NEEDS_REFRESH"} else 1
             unpracticed_bucket = 0 if cap.practice_count == 0 else 1
-            eligible.append(((priority_bucket, cap.level, unpracticed_bucket, cap.capability_id), cap))
+            eligible.append(
+                (
+                    (verification_bucket, priority_bucket, cap.level, gap_bucket, unpracticed_bucket, cap.capability_id),
+                    cap,
+                )
+            )
 
         eligible.sort(key=lambda item: item[0])
         return [cap for _, cap in eligible[: max(1, limit)]]

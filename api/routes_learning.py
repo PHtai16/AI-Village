@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import logging
+import re
 from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -52,32 +53,77 @@ _COLLAB_DEPARTMENT_AGENT_MAP: dict[str, str] = {
 }
 
 
+_CURATED_KNOWLEDGE_CATEGORIES: frozenset[str] = frozenset(
+    {"standard", "research_finding", "architecture", "playbook"}
+)
+_TOPIC_STOPWORDS: frozenset[str] = frozenset(
+    {"the", "and", "for", "with", "from", "into", "practice", "research", "academic", "step", "test", "learning"}
+)
+
+
+def _rank_knowledge_hit(hit: Any, topic_tokens: set[str]) -> tuple[int, int, int, float, str]:
+    """Rank curated academic/standard Vault briefs and topic-matched entries ahead of generic logs."""
+    entry = getattr(hit, "entry", hit)
+    category = str(getattr(entry, "category", "") or "").strip().lower()
+    title = str(getattr(entry, "title", "") or "").strip()
+    tags = " ".join(str(t) for t in (getattr(entry, "tags", None) or []))
+    body = str(getattr(entry, "content_markdown", "") or "")
+    meta = getattr(entry, "metadata", None)
+    sources = meta.get("sources") if isinstance(meta, dict) else None
+    updated_at = getattr(entry, "updated_at", None)
+
+    is_curated = category in _CURATED_KNOWLEDGE_CATEGORIES and not title.lower().startswith("exp:")
+    curated_bucket = 0 if is_curated else 1
+    haystack = f"{title} {tags} {body[:400]}".lower()
+    topic_overlap = sum(1 for tok in topic_tokens if tok in haystack)
+    has_sources = 1 if sources else 0
+    updated_ts = float(updated_at.timestamp()) if hasattr(updated_at, "timestamp") else 0.0
+    kid = str(getattr(entry, "knowledge_id", "") or "")
+    return (curated_bucket, -topic_overlap, -has_sources, -updated_ts, kid)
+
+
 def _build_department_knowledge_context(
     c: Any,
     department: str,
     auth: TrustedAuthContext,
     *,
     max_chars: int = 1800,
+    limit: int = 2,
+    topic_hint: str = "",
 ) -> str:
     """Fetch top curated academic/standard Vault entries for a department as prompt grounding."""
     vault = getattr(c, "evidence_vault", None)
     if vault is None:
         return ""
+    now = datetime.now(timezone.utc)
     try:
         res = vault.search_knowledge(
-            KnowledgeSearchQuery(query_text="", department=department, limit=2),
+            KnowledgeSearchQuery(query_text="", department=department, approval_status="APPROVED", limit=50),
             auth_context=auth,
-            timestamp=datetime.now(timezone.utc),
+            timestamp=now,
         )
+        hits = list(getattr(res, "hits", []) or [])
+        if not hits:
+            res = vault.search_knowledge(
+                KnowledgeSearchQuery(query_text="", department=department, limit=50),
+                auth_context=auth,
+                timestamp=now,
+            )
+            hits = list(getattr(res, "hits", []) or [])
     except Exception as exc:
         logger.debug("Knowledge lookup skipped for department '%s': %s", department, exc)
         return ""
-    hits = list(getattr(res, "hits", []) or [])
     if not hits:
         return ""
+
+    topic_tokens = {
+        tok for tok in re.findall(r"[a-z0-9]{3,}", (topic_hint or "").lower()) if tok not in _TOPIC_STOPWORDS
+    }
+    ranked_hits = sorted(hits, key=lambda h: _rank_knowledge_hit(h, topic_tokens))[: max(1, limit)]
+
     lines: list[str] = ["[Department Academic & Reference Vault Context]"]
     used = len(lines[0])
-    for hit in hits:
+    for hit in ranked_hits:
         entry = getattr(hit, "entry", hit)
         title = str(getattr(entry, "title", "") or "").strip()
         body = str(getattr(entry, "content_markdown", "") or "").strip()
@@ -112,7 +158,13 @@ def execute_campaign_task_via_coordinator(
     agent_limit = float(agent_rec.manifest.limits.timeout_seconds) if agent_rec is not None else 120.0
     step_timeout = min(float(camp.limits.step_timeout_seconds), agent_limit, 120.0)
 
-    knowledge_ctx = _build_department_knowledge_context(c, task_item.department, auth, max_chars=1800)
+    knowledge_ctx = _build_department_knowledge_context(
+        c,
+        task_item.department,
+        auth,
+        max_chars=1800,
+        topic_hint=f"{task_item.capability_id} {task_item.title}",
+    )
     grounded_prompt = (
         f"{knowledge_ctx}\n\n{task_item.prompt}" if knowledge_ctx else task_item.prompt
     )
@@ -638,7 +690,13 @@ def create_learning_router(
                 exp_outs = [str(o) for o in (item.get("expected_outputs") or [f"workspace/{{task_id}}/outputs/step_{idx:02d}.md"])]
                 read_paths = [str(p) for p in (item.get("allowed_read_paths") or [])]
                 crits = [str(cr) for cr in (item.get("acceptance_criteria") or ["Deliverable verified cleanly on disk."])]
-                k_ctx = _build_department_knowledge_context(c, dept, auth, max_chars=900)
+                k_ctx = _build_department_knowledge_context(
+                    c,
+                    dept,
+                    auth,
+                    max_chars=900,
+                    topic_hint=f"{item.get('title', '')} {str(item.get('prompt') or '')[:200]}",
+                )
                 step_prompt = str(item.get("prompt") or item.get("description") or f"Complete step {idx} for {dept}.")
                 grounded = f"{k_ctx}\n\n{step_prompt}" if k_ctx else step_prompt
                 step_specs.append(

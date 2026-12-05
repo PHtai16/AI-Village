@@ -33,6 +33,20 @@ from core.skills.models import (
 
 logger = logging.getLogger(__name__)
 
+_STALLED_STEP_MARKERS: tuple[str, ...] = (
+    "stalled (",
+    "timed_out:",
+    "provider_error:",
+    "print timeout after",
+    "streaming timed out",
+)
+
+
+def _contains_stalled_marker(text: str) -> bool:
+    """Return True when text carries timeout or stalled-execution failure artifacts."""
+    lowered = (text or "").lower()
+    return any(marker in lowered for marker in _STALLED_STEP_MARKERS)
+
 
 class DeterministicContractBenchmarkRunner(SkillBenchmarkRunnerPort):
     """Verifies candidate contract completeness and happy/failure fixtures deterministically A vs B."""
@@ -67,7 +81,21 @@ class DeterministicContractBenchmarkRunner(SkillBenchmarkRunnerPort):
                 notes="Baseline unassisted execution on fixture specification.",
             )
 
-        passed_b = has_steps and has_err_handlers and has_dod and bool(case.expected_outcome.strip())
+        has_clean_steps = not any(
+            _contains_stalled_marker(step) for step in package.contract.execution_steps
+        )
+        passed_b = (
+            has_steps
+            and has_clean_steps
+            and has_err_handlers
+            and has_dod
+            and bool(case.expected_outcome.strip())
+        )
+        notes = (
+            "Candidate rejected: execution_steps contain stalled/timeout failure text."
+            if not has_clean_steps
+            else "Verified SKILL.md contract steps, error handling, and Definition of Done."
+        )
         return SkillBenchmarkCaseOutcome(
             case_id=case.case_id,
             case_kind=case.case_kind,
@@ -77,7 +105,7 @@ class DeterministicContractBenchmarkRunner(SkillBenchmarkRunnerPort):
             tool_calls_count=3,
             error_count=0 if passed_b else 1,
             output_sha256=digest,
-            notes="Verified SKILL.md contract steps, error handling, and Definition of Done.",
+            notes=notes,
         )
 
 
@@ -158,11 +186,17 @@ class SkillFactoryOrchestrator:
             created.append(pkg)
             existing_pkgs.add(pkg.skill_id)
 
-        # 2. If retrospectives are fewer than suggestions, cluster repeated experiences directly
+        # 2. If retrospectives are fewer than suggestions, cluster repeated verified experiences only
         if len(created) < max_candidates:
             exps = self._repo.list_experiences(department=department, limit=200)
             by_cap: dict[str, list[Any]] = {}
             for exp in exps:
+                if (
+                    exp.classification != "SUCCESSFUL"
+                    or exp.task_status != "COMPLETED"
+                    or exp.qa_status != "VERIFIED_PASS"
+                ):
+                    continue
                 for tag in exp.capability_tags:
                     by_cap.setdefault(tag, []).append(exp)
             for cap_id, items in sorted(by_cap.items()):
@@ -175,7 +209,12 @@ class SkillFactoryOrchestrator:
                     continue
                 cap = self._capabilities.get_capability(cap_id) if self._capabilities else None
                 dept_name = cap.department if cap else items[0].department
-                lessons = [ln for e in items for ln in e.lessons][:4]
+                lessons = [
+                    ln.strip()
+                    for e in items
+                    for ln in e.lessons
+                    if ln and ln.strip() and not _contains_stalled_marker(ln)
+                ][:4]
                 steps = [
                     f"Read task brief and verify input files inside workspace/{{task_id}}/inputs/.",
                     *(lessons[:2] or [f"Execute standardized workflow for '{cap_id}' cleanly."]),

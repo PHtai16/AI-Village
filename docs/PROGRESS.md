@@ -1204,3 +1204,17 @@ Acceptance:
 Tests / Evidence: Sử dụng nền kiểm chứng toàn kho gần nhất tại commit `9575a09` (`python -m pytest -q` đạt `445 passed, 54 skipped in 1055.69s`) kết hợp kiểm tra trực tiếp SQLite/API/Playwright và `git diff --check`; chi tiết đầy đủ tại [PHASE_16_5_TRAINING_WAVE_3_REPORT.md](reviews/PHASE_16_5_TRAINING_WAVE_3_REPORT.md).
 Blocking issue: Các biến `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` và `OLLAMA_HOST` chưa cấu hình nên kiểm chứng live đa mô hình giữ trạng thái `BLOCKED_BY_ENVIRONMENT`.
 Next: Chờ người vận hành rà soát danh sách Approval Center (ưu tiên Từ chối 2 skill lỗi stalled), sau đó triển khai batch sửa 4 điểm rút ra ở Wave 3 hoặc mở **PHASE 17 (`P17.01`)**.
+
+### Hoàn thành Vá 4 lỗi Vận hành sau Wave 3 (`2026-12-05`)
+ID: P16.5-WAVE-3-FIXES
+Status: DONE (`OFFLINE_FULL_SUITE_VERIFIED`)
+Scope: `api/schemas.py`, `api/routes_mission.py`, `api/routes_learning.py`, `core/learning/skill_factory.py`, `core/learning/task_generator.py`, `core/learning/capabilities.py`, `tests/learning/test_p16_5_full_learning_e2e.py`, `tests/learning/test_wave3_operational_fixes.py`, `docs/PROGRESS.md` (giữ nguyên `core/skills/service.py`, `storage/knowledge/vault.py`, `ui/`, manifest tĩnh `agents/roles/*/agent.yaml` và giữ `PHASE 17` chưa triển khai).
+Commit target: `fix(learning): resolve 4 wave 3 operational defects in approval, vault, extraction, and ordering`
+Acceptance:
+- Sửa quy trình 2 bước tại `POST /api/v1/approvals/{approval_id}/decide` (`DecideApprovalHttpRequest.auto_execute=True` mặc định, `_settle_skill_approval_if_applicable`): phê duyệt `skill.activate` tự động gọi `activate_skill_version` để chuyển `APPROVED`, gắn `skill_active_pointers` và tiêu thụ `CONSUMED`; từ chối `REJECTED` tự động đóng gói kỹ năng về `REJECTED`; lỗi tên miền/quyền trả về `skill_activation_error` đã che secret mà giữ nguyên trạng thái `APPROVED` chưa tiêu thụ.
+- Sửa `_build_department_knowledge_context` và `_rank_knowledge_hit` tại `api/routes_learning.py` ưu tiên tài liệu chuẩn (`standard`, `research_finding`, `architecture`, `playbook`, không bắt đầu bằng `Exp:`) kèm khớp từ khóa theo `topic_hint` và nguồn kiểm chứng thay vì bị đẩy trôi bởi bản ghi `deliverable_summary` mới nhất.
+- Siết điều kiện rút Skill Candidate trực tiếp từ `learning_experiences` chỉ nhận bản ghi `SUCCESSFUL + COMPLETED + VERIFIED_PASS` không chứa dấu hiệu timeout/stalled, đồng thời chặn `DeterministicContractBenchmarkRunner` chấm đạt `B_SKILL` nếu `execution_steps` còn chuỗi `stalled`/`timeout`, và chuẩn hóa `capability_id` của kịch bản `governance_optimization` sang `complex_conflict_resolution`.
+- Cập nhật `CapabilityRegistryService.recommend_next_capabilities` ưu tiên nhóm năng lực chưa xác minh (`MISSING_SKILL`, `UNKNOWN`, `NEEDS_REFRESH`, `IN_PROGRESS`) trước nhóm đã `VERIFIED` ở mọi cấp độ và giữ nguyên loại trừ `MISSING_TOOL`/`MISSING_MODEL_CAPABILITY`.
+Tests / Evidence: Kiểm chứng 12 ca mới tại `tests/learning/test_wave3_operational_fixes.py` (`12 passed`) cùng kiểm chứng toàn kho `python -m pytest -q` và `git diff --check` chạy ngay sau lần sửa cuối (giữ nguyên toàn bộ 13 bản ghi `PENDING` trên `.runtime/ai_village.db` để người vận hành tự xử lý).
+Blocking issue: Kiểm chứng live đa mô hình ngoài Antigravity CLI vẫn giữ trạng thái `BLOCKED_BY_ENVIRONMENT` do các khóa API mở rộng chưa cấu hình.
+Next: Người vận hành từ chối trực tiếp `skill_complex_conflict_synthesis` và `skill_cross_dept_multi_step_delivery` trong 1 bước tại Approval Center rồi chạy Wave 4 hoặc bắt đầu **PHASE 17 (`P17.01`)**.

@@ -125,6 +125,7 @@ class DecideApprovalHttpRequest(BaseModel):
 
     decision: Literal["APPROVED", "REJECTED"]
     reason: str = Field(min_length=3, max_length=1000)
+    auto_execute: bool = True
 
     @field_validator("reason")
     @classmethod
