@@ -9,7 +9,7 @@ import json
 import logging
 from pathlib import Path, PurePosixPath
 import threading
-from typing import Any
+from typing import Any, Callable
 import uuid
 
 from core.contracts.event import Event, sanitize_event_payload
@@ -63,7 +63,11 @@ from core.orchestration.meeting_models import (
     MeetingOpenRequest,
     MeetingTurnRequest,
 )
-from core.orchestration.planning import MasterPlanningService, is_direct_conversational_query
+from core.orchestration.planning import (
+    MasterPlanningService,
+    extract_requested_output_paths,
+    is_direct_conversational_query,
+)
 from core.orchestration.planning_models import (
     PlanApprovalRequiredError,
     PlanRoutingProposal,
@@ -175,6 +179,7 @@ class ApplicationCoordinator:
         process_reconciler: ProcessLearningReconciler | None = None,
         provider_manager: ProviderManagementService | None = None,
         meeting_coordinator: Any = None,
+        deliverable_renderer: Callable[..., Any] | None = None,
         runtime_id: str = "ai_village.unified_v1",
     ) -> None:
         """Bind Coordinator exclusively through injected ports and domain services."""
@@ -206,6 +211,7 @@ class ApplicationCoordinator:
         self._process_reconciler = process_reconciler
         self._providers = provider_manager
         self._meeting_coordinator = meeting_coordinator
+        self._deliverable_renderer = deliverable_renderer
         self._runtime_id = runtime_id
 
         self._handle_lock = threading.Lock()
@@ -637,8 +643,14 @@ class ApplicationCoordinator:
             ]
 
         req_outputs = [item.replace("{task_id}", task.task_id) for item in request.required_outputs]
+        requested_exports = (
+            []
+            if (request.steps or request.required_outputs)
+            else extract_requested_output_paths(request.prompt, task.task_id)
+        )
         if not req_outputs and not step_specs:
-            req_outputs = [f"workspace/{task.task_id}/outputs/result.md"]
+            base_out = f"workspace/{task.task_id}/outputs/result.md"
+            req_outputs = [base_out, *requested_exports][:8] if requested_exports else [base_out]
         criteria = list(request.acceptance_criteria or task.acceptance_criteria)
         if not criteria:
             criteria = ["Deliverable matches request and passes independent QA verification."]
@@ -679,28 +691,34 @@ class ApplicationCoordinator:
             )
             if use_fast_direct:
                 answer_path = f"workspace/{task.task_id}/outputs/answer.md"
+                direct_outputs = [answer_path, *requested_exports][:8]
+                extra_format_note = (
+                    " Khi xuất tệp văn phòng, trình bày bằng Markdown rõ tiêu đề và bảng biểu chuẩn."
+                    if requested_exports
+                    else ""
+                )
                 direct_step = PlanStepSpec(
                     step_id="step_01_direct_answer",
                     order=0,
                     title="Trả lời trực tiếp yêu cầu",
                     description=(
                         "Trả lời trực tiếp, rõ ràng, tự nhiên và ngắn gọn bằng tiếng Việt cho câu hỏi hoặc yêu cầu sau "
-                        f"(đi thẳng vào trọng tâm, không lập kế hoạch rườm rà): {request.prompt}"
+                        f"(đi thẳng vào trọng tâm, không lập kế hoạch rườm rà): {request.prompt}{extra_format_note}"
                     ),
                     depends_on=[],
                     required_capabilities=["workspace_artifact_authoring"],
                     input_formats=["text"],
                     output_formats=["workspace_file_artifact"],
                     expected_inputs=[],
-                    expected_outputs=[answer_path],
+                    expected_outputs=direct_outputs,
                     allowed_read_paths=[],
-                    allowed_write_paths=[answer_path],
+                    allowed_write_paths=direct_outputs,
                     required_tools=[],
                     acceptance_criteria=["Câu trả lời trực tiếp, đúng trọng tâm câu hỏi của người dùng."],
                     proposed_agent_ids=[],
                 )
                 plan_out = self._planning.create_plan(
-                    brief=brief.model_copy(update={"required_outputs": [answer_path]}),
+                    brief=brief.model_copy(update={"required_outputs": direct_outputs}),
                     auth_context=request.auth_context,
                     timestamp=plan_ts,
                     steps=[direct_step],
@@ -740,13 +758,37 @@ class ApplicationCoordinator:
                     )
 
             if plan_out is None:
+                fallback_steps = step_specs
+                fallback_brief = brief
+                if not step_specs and requested_exports:
+                    combined_outputs = [f"workspace/{task.task_id}/outputs/result.md", *requested_exports][:8]
+                    fallback_steps = [
+                        PlanStepSpec(
+                            step_id="step_01_deliver",
+                            order=0,
+                            title=f"Thực hiện và xuất tệp ({len(requested_exports)} định dạng)",
+                            description=(
+                                f"{brief.objective}\n\n"
+                                "Trình bày cấu trúc Markdown sạch với tiêu đề rõ ràng và bảng biểu để hệ thống đóng gói đúng định dạng tệp."
+                            )[:4000],
+                            depends_on=[],
+                            required_capabilities=["workspace_artifact_authoring"],
+                            expected_inputs=list(brief.input_references),
+                            expected_outputs=combined_outputs,
+                            allowed_read_paths=list(brief.input_references),
+                            allowed_write_paths=combined_outputs,
+                            required_tools=[],
+                            acceptance_criteria=criteria,
+                        )
+                    ]
+                    fallback_brief = brief.model_copy(update={"required_outputs": combined_outputs})
                 plan_out = self._planning.create_plan(
-                    brief=brief,
+                    brief=fallback_brief,
                     auth_context=request.auth_context,
                     timestamp=plan_ts,
-                    steps=step_specs,
+                    steps=fallback_steps,
                     routing_proposal=routing,
-                    planning_source="operator_supplied" if step_specs else "deterministic_planner",
+                    planning_source="operator_supplied" if fallback_steps else "deterministic_planner",
                     approval_id=request.approval_id,
                     correlation_id=corr_id,
                 )
@@ -1006,7 +1048,7 @@ class ApplicationCoordinator:
 
         task_ws = (self._config.workspace_root / task.task_id).resolve()
         task_ws.mkdir(parents=True, exist_ok=True)
-        for out_rel in step.expected_outputs[:4]:
+        for out_rel in step.expected_outputs[:8]:
             clean_rel = validate_safe_relative_path(
                 out_rel.replace("{task_id}", task.task_id),
                 "expected_outputs",
@@ -1025,8 +1067,22 @@ class ApplicationCoordinator:
                 (cand for cand in fallback_candidates if cand.is_file() and cand.stat().st_size > 0),
                 None,
             )
-            if resolved_candidate is not None:
-                content_bytes = resolved_candidate.read_bytes()
+            disk_bytes = resolved_candidate.read_bytes() if resolved_candidate is not None else None
+            resolved_content_type: str | None = None
+            if self._deliverable_renderer is not None:
+                rendered = self._deliverable_renderer(
+                    clean_rel,
+                    raw_payload,
+                    title=task.title,
+                    existing_bytes=disk_bytes,
+                )
+                content_bytes = rendered.content_bytes
+                resolved_content_type = rendered.content_type
+                if rendered.rendered_from_text or resolved_candidate != disk_candidate:
+                    disk_candidate.parent.mkdir(parents=True, exist_ok=True)
+                    disk_candidate.write_bytes(content_bytes)
+            elif disk_bytes is not None:
+                content_bytes = disk_bytes
                 if resolved_candidate != disk_candidate:
                     disk_candidate.parent.mkdir(parents=True, exist_ok=True)
                     disk_candidate.write_bytes(content_bytes)
@@ -1052,6 +1108,7 @@ class ApplicationCoordinator:
                     logical_key=logical_key[:160],
                     relative_path=clean_rel,
                     content_bytes=content_bytes,
+                    content_type=resolved_content_type,
                     verification_status="UNVERIFIED",
                     access_scope="task",
                     tags=["pipeline", step.step_id],

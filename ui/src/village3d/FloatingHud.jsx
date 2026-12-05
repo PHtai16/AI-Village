@@ -313,7 +313,7 @@ export function FloatingHud({
                     Họp chốt: {deliverables.meeting_decision_summary.slice(0, 64)}
                   </span>
                 ) : null}
-                {deliverables?.artifacts?.slice(0, 3).map((art) => (
+                {deliverables?.artifacts?.slice(0, 6).map((art) => (
                   <a
                     key={art.artifact_id}
                     href={art.download_url}
@@ -322,9 +322,29 @@ export function FloatingHud({
                     className="v25-deliverable-chip"
                     title={`${art.relative_path} (${art.verification_status})`}
                   >
-                    {art.relative_path.split('/').pop()}
+                    ⬇ {art.relative_path.split('/').pop()}
                   </a>
                 ))}
+                {deliverables?.direct_answer
+                  ? ['docx', 'xlsx', 'pdf', 'pptx']
+                      .filter(
+                        (fmt) =>
+                          !(deliverables?.artifacts || []).some((a) =>
+                            a.relative_path.toLowerCase().endsWith(`.${fmt}`)
+                          )
+                      )
+                      .map((fmt) => (
+                        <a
+                          key={fmt}
+                          href={`/api/v1/tasks/${encodeURIComponent(displayTask.task_id)}/export?fmt=${fmt}`}
+                          download
+                          className="v25-deliverable-chip"
+                          title={`Xuất nhanh kết quả sang .${fmt}`}
+                        >
+                          {fmt.toUpperCase()}
+                        </a>
+                      ))
+                  : null}
               </div>
             ) : null}
           </div>

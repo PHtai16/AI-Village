@@ -460,7 +460,23 @@ export function WorkspaceView({ routeParams }) {
                             target="_blank"
                             rel="noreferrer"
                           >
-                            ⬇ {art.relative_path.split('/').pop()} ({art.byte_size} B)
+                            ⬇ {art.relative_path.split('/').pop()} (
+                            {art.byte_size >= 1024 ? `${(art.byte_size / 1024).toFixed(1)} KB` : `${art.byte_size} B`})
+                          </a>
+                        ))}
+                      </div>
+                    ) : null}
+                    {deliverables.direct_answer && currentTask.status === 'COMPLETED' ? (
+                      <div className="ws-deliverable-links" aria-label="Xuất tệp nhanh">
+                        <span className="muted-text">Xuất nhanh:</span>
+                        {['docx', 'xlsx', 'pdf', 'pptx', 'csv', 'html'].map((fmt) => (
+                          <a
+                            key={fmt}
+                            className="btn btn-secondary btn-xs"
+                            href={`/api/v1/tasks/${encodeURIComponent(currentTask.task_id)}/export?fmt=${fmt}`}
+                            download
+                          >
+                            {fmt.toUpperCase()}
                           </a>
                         ))}
                       </div>

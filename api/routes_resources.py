@@ -19,7 +19,15 @@ from api.schemas import (
     UpdateSettingsHttpRequest,
 )
 from core.contracts.identifiers import reject_secret_text
+from engines.antigravity.diagnostics import redact_secrets
 from engines.connections import CredentialResolver, EngineConnectionRef
+from tools.office.deliverable_renderer import (
+    CONTENT_TYPES_BY_EXT,
+    SUPPORTED_EXPORT_FORMATS,
+    is_valid_binary_for_extension,
+    render_deliverable_bytes,
+    safe_export_filename,
+)
 
 _FORBIDDEN_SETTING_KEYS: frozenset[str] = frozenset(
     {
@@ -387,6 +395,67 @@ def create_resources_vault_router(
                     "Cache-Control": "no-store",
                 },
             )
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.get("/tasks/{task_id}/export")
+    def export_task_deliverable(
+        task_id: str,
+        request: Request,
+        fmt: str = Query(..., min_length=2, max_length=8),
+    ) -> Response:
+        c, auth = _ctx(request)
+        fmt_clean = fmt.strip().lower().lstrip(".")
+        if fmt_clean not in SUPPORTED_EXPORT_FORMATS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unsupported export format '{fmt}'. Supported: {', '.join(SUPPORTED_EXPORT_FORMATS)}",
+            )
+        try:
+            bundle = get_read_service(c).get_task_deliverables(auth, task_id)
+            safe_name = safe_export_filename(bundle.task_title, task_id, fmt_clean)
+            for art in reversed(bundle.artifacts):
+                if (art.relative_path or "").lower().endswith(f".{fmt_clean}"):
+                    entry, raw_bytes = c.artifact_vault.read_verified_bytes(
+                        art.artifact_id,
+                        auth_context=auth,
+                        timestamp=datetime.now(timezone.utc),
+                    )
+                    if is_valid_binary_for_extension(f".{fmt_clean}", raw_bytes):
+                        return Response(
+                            content=raw_bytes,
+                            media_type=CONTENT_TYPES_BY_EXT.get(
+                                f".{fmt_clean}", entry.content_type or "application/octet-stream"
+                            ),
+                            headers={
+                                "Content-Disposition": f'attachment; filename="{safe_name}"',
+                                "X-Artifact-ID": entry.artifact_id,
+                                "Cache-Control": "no-store",
+                            },
+                        )
+
+            source_text = (bundle.direct_answer or "").strip()
+            if not source_text:
+                text_parts = [it.text_preview for it in bundle.artifacts if it.text_preview]
+                source_text = "\n\n---\n\n".join(text_parts).strip()
+            if not source_text:
+                raise HTTPException(status_code=404, detail="Task has no text deliverable available to export.")
+
+            rendered = render_deliverable_bytes(
+                f"export.{fmt_clean}",
+                redact_secrets(source_text),
+                title=bundle.task_title,
+            )
+            return Response(
+                content=rendered.content_bytes,
+                media_type=rendered.content_type,
+                headers={
+                    "Content-Disposition": f'attachment; filename="{safe_name}"',
+                    "Cache-Control": "no-store",
+                },
+            )
+        except HTTPException:
+            raise
         except Exception as exc:
             raise map_domain_exception(exc) from exc
 

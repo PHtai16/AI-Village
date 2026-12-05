@@ -62,6 +62,7 @@ from storage.repositories import (
     SQLiteLifecyclePersistenceAdapter,
     SQLiteRepositoryStore,
 )
+from tools.office.deliverable_renderer import render_deliverable_bytes
 from tools.registry_bootstrap import register_phase07_tools
 
 logger = logging.getLogger(__name__)
@@ -517,6 +518,7 @@ def build_application_container(
         cleanup_service=cleanup_service,
         process_reconciler=process_reconciler,
         provider_manager=provider_manager,
+        deliverable_renderer=render_deliverable_bytes,
     )
     unified_runtime = UnifiedAgentRuntime(coordinator=coordinator)
     command_service = ApplicationCommandService(coordinator=coordinator)

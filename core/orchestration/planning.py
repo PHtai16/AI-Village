@@ -7,6 +7,7 @@ from datetime import datetime
 import json
 import logging
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -150,6 +151,165 @@ def is_spatial_inspection_prompt(prompt: str) -> bool:
     if not norm:
         return False
     return any(marker in norm for marker in _SPATIAL_INSPECTION_MARKERS)
+
+
+_EXPORT_FILENAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])([A-Za-z0-9][A-Za-z0-9._-]{0,64}\.(?:docx|xlsx|pptx|pdf|csv|html))\b",
+    re.IGNORECASE,
+)
+_EXPORT_ACTION_VERBS: tuple[str, ...] = (
+    "xuat",
+    "tao",
+    "viet",
+    "lap",
+    "lam",
+    "luu",
+    "soan",
+    "chuyen",
+    "doi",
+    "tong hop",
+    "export",
+    "generate",
+    "create",
+    "save",
+    "build",
+    "write",
+    "render",
+    "produce",
+    "convert",
+    "ra file",
+    "thanh file",
+    "dang file",
+)
+_CAPABILITY_QUESTION_RE = re.compile(
+    r"(?:phai khong|phai k\b|duoc khong|duoc ma|co ho tro\b|co the .* khong|co xuat .* duoc)"
+)
+_QUESTION_PREFIXES: tuple[str, ...] = (
+    "ua ",
+    "hoi:",
+    "hoi ",
+    "cho hoi",
+    "co the ",
+    "lieu ",
+    "can ",
+    "does ",
+    "is ",
+    "will ",
+)
+_EXPORT_FORMAT_PATTERNS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        ".docx",
+        "report.docx",
+        (r"\bdocx\b", r"\bfile word\b", r"\bban word\b", r"\btai lieu word\b", r"\bdinh dang word\b", r"\bsang word\b", r"\bra word\b", r"\bxuat word\b", r"\bthanh word\b"),
+    ),
+    (
+        ".xlsx",
+        "report.xlsx",
+        (r"\bxlsx\b", r"\bfile excel\b", r"\bbang excel\b", r"\bbang tinh excel\b", r"\bdinh dang excel\b", r"\bsang excel\b", r"\bra excel\b", r"\bxuat excel\b", r"\bthanh excel\b"),
+    ),
+    (
+        ".pptx",
+        "slides.pptx",
+        (r"\bpptx\b", r"\bfile powerpoint\b", r"\bfile ppt\b", r"\bslide powerpoint\b", r"\bbo slide\b", r"\bdinh dang pptx\b", r"\bsang powerpoint\b", r"\bra slide\b", r"\bra pptx\b", r"\bxuat slide\b", r"\bxuat pptx\b", r"\bthanh slide\b"),
+    ),
+    (
+        ".pdf",
+        "report.pdf",
+        (r"\bpdf\b", r"\bfile pdf\b", r"\bban pdf\b", r"\bdinh dang pdf\b", r"\bsang pdf\b", r"\bra pdf\b", r"\bxuat pdf\b", r"\bthanh pdf\b"),
+    ),
+    (
+        ".csv",
+        "data.csv",
+        (r"\bcsv\b", r"\bfile csv\b", r"\bdinh dang csv\b", r"\bsang csv\b", r"\bra csv\b", r"\bxuat csv\b", r"\bthanh csv\b"),
+    ),
+    (
+        ".html",
+        "report.html",
+        (r"\bhtml\b", r"\bfile html\b", r"\btrang html\b", r"\bdinh dang html\b", r"\bxuat html\b", r"\bthanh html\b"),
+    ),
+)
+
+
+def extract_requested_output_paths(prompt: str, task_id: str) -> list[str]:
+    """Detect requested deliverable files (docx/xlsx/pptx/pdf/csv/html) from an action prompt."""
+    norm = _normalize_ascii_lower(prompt)
+    if not norm:
+        return []
+    if _CAPABILITY_QUESTION_RE.search(norm):
+        return []
+    if norm.rstrip().endswith("?") and any(norm.startswith(p) for p in _QUESTION_PREFIXES):
+        return []
+    if not any(verb in norm for verb in _EXPORT_ACTION_VERBS):
+        return []
+
+    outputs_prefix = f"workspace/{task_id}/outputs/"
+    paths: list[str] = []
+    covered_exts: set[str] = set()
+
+    for match in _EXPORT_FILENAME_RE.finditer(prompt):
+        leaf = Path(match.group(1)).name
+        candidate = f"{outputs_prefix}{leaf}"
+        if candidate not in paths:
+            paths.append(candidate)
+            covered_exts.add(Path(leaf).suffix.lower())
+        if len(paths) >= 6:
+            return paths
+
+    for ext, default_leaf, patterns in _EXPORT_FORMAT_PATTERNS:
+        if ext in covered_exts:
+            continue
+        if any(re.search(pat, norm) for pat in patterns):
+            candidate = f"{outputs_prefix}{default_leaf}"
+            if candidate not in paths:
+                paths.append(candidate)
+                covered_exts.add(ext)
+            if len(paths) >= 6:
+                break
+    return paths
+
+
+def ensure_requested_outputs_on_final_step(
+    steps: list[PlanStepSpec],
+    requested_outputs: list[str],
+) -> list[PlanStepSpec]:
+    """Append requested binary export paths onto the final planned step without adding extra steps."""
+    if not steps or not requested_outputs:
+        return steps
+    existing_leaves: set[str] = set()
+    existing_exts: set[str] = set()
+    for step in steps:
+        for out_p in step.expected_outputs:
+            p_obj = Path(out_p)
+            existing_leaves.add(p_obj.name.lower())
+            if p_obj.suffix:
+                existing_exts.add(p_obj.suffix.lower())
+
+    missing: list[str] = []
+    for req_p in requested_outputs:
+        p_obj = Path(req_p)
+        if p_obj.name.lower() in existing_leaves or p_obj.suffix.lower() in existing_exts:
+            continue
+        missing.append(req_p)
+
+    if not missing:
+        return steps
+
+    last = steps[-1]
+    merged_expected = list(last.expected_outputs)
+    merged_write = list(last.allowed_write_paths)
+    for item in missing:
+        if item not in merged_expected and len(merged_expected) < 8:
+            merged_expected.append(item)
+        if item not in merged_write and len(merged_write) < 8:
+            merged_write.append(item)
+
+    updated_last = last.model_copy(
+        update={
+            "expected_outputs": merged_expected,
+            "allowed_write_paths": merged_write,
+        }
+    )
+    return [*steps[:-1], updated_last]
 
 
 def is_direct_conversational_query(prompt: str) -> bool:
@@ -312,6 +472,8 @@ def build_master_planning_prompt(
         "- Use ONLY workspace-relative read/write paths without '..' or protected system directories.\n"
         f"- EVERY expected_outputs and allowed_write_paths entry MUST be directly inside '{outputs_prefix}' "
         "(for example outputs/report.md; NEVER use work/, temp/, or other folders outside outputs/).\n"
+        "- If the user asks for .docx, .xlsx, .pptx, .pdf, .csv, or .html files, place those target paths "
+        f"inside '{outputs_prefix}' on the final step alongside a summary .md file.\n"
         "- Group independent steps with empty depends_on into parallel waves when multi-department.\n"
         "- Leave missing_information as [] unless a genuine blocking ambiguity exists.\n"
         "  When blocked, populate items like: {\"missing_field\": \"target\", \"question\": \"...\", \"reason\": \"...\", \"blocking\": true}.\n"
@@ -1148,6 +1310,9 @@ class MasterPlanningService:
         try:
             raw_converted_steps = [step.to_plan_step_spec() for step in parsed_payload.steps]
             converted_steps = _normalize_engine_steps_to_outputs(raw_converted_steps, brief.task_id)
+            requested_exports = extract_requested_output_paths(brief.objective, brief.task_id)
+            if requested_exports:
+                converted_steps = ensure_requested_outputs_on_final_step(converted_steps, requested_exports)
             enriched_brief = brief.model_copy(
                 update={"acceptance_criteria": parsed_payload.acceptance_criteria}
             )
