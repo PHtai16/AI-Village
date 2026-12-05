@@ -120,10 +120,44 @@ _CONVERSATIONAL_SUFFIXES: tuple[str, ...] = (
 )
 
 
+_SPATIAL_INSPECTION_MARKERS: tuple[str, ...] = (
+    "test giao dien",
+    "kiem tra giao dien",
+    "di toi cac phong",
+    "di qua cac phong",
+    "tuan tra",
+    "kiem tra cac phong",
+    "chay du phong ban",
+    "full phong ban",
+    "kiem tra van phong",
+    "inspect ui",
+    "tour rooms",
+)
+
+
+def _normalize_ascii_lower(text: str) -> str:
+    """Normalize Vietnamese diacritics to lowercase ASCII for intent matching."""
+    import unicodedata
+
+    decomposed = unicodedata.normalize("NFD", (text or "").replace("đ", "d").replace("Đ", "D"))
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return " ".join(stripped.lower().split())
+
+
+def is_spatial_inspection_prompt(prompt: str) -> bool:
+    """Return True when the prompt asks Master/agents to patrol or inspect 2.5D UI rooms."""
+    norm = _normalize_ascii_lower(prompt)
+    if not norm:
+        return False
+    return any(marker in norm for marker in _SPATIAL_INSPECTION_MARKERS)
+
+
 def is_direct_conversational_query(prompt: str) -> bool:
     """Detect short direct questions that deserve a 1-step reply instead of multi-step planning."""
     text = " ".join((prompt or "").strip().split())
     if not text:
+        return False
+    if is_spatial_inspection_prompt(text):
         return False
     words = text.split()
     if len(words) > 60:

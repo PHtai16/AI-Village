@@ -163,41 +163,42 @@ function makeRoomHeaderSprite(title, accentHex = '#F8C8DC', textureBag = null) {
 
 function buildWorkstationDesk(accentHex, woodMat, darkMat) {
   const g = new THREE.Group();
-  const top = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.08, 0.72), woodMat);
-  top.position.set(0, 0.68, -0.35);
+  const top = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.08, 0.68), woodMat);
+  top.position.set(0, 0.66, -0.46);
   g.add(top);
 
-  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.66, 0.6), darkMat);
-  legL.position.set(-0.62, 0.34, -0.35);
+  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.64, 0.56), darkMat);
+  legL.position.set(-0.6, 0.32, -0.46);
   const legR = legL.clone();
-  legR.position.x = 0.62;
+  legR.position.x = 0.6;
   g.add(legL, legR);
 
   const monScreen = new THREE.Mesh(
-    new THREE.BoxGeometry(0.68, 0.38, 0.05),
+    new THREE.BoxGeometry(0.64, 0.34, 0.05),
     new THREE.MeshStandardMaterial({
       color: '#1E293B',
       emissive: accentHex,
-      emissiveIntensity: 0.28,
-      roughness: 0.3,
+      emissiveIntensity: 0.32,
+      roughness: 0.35,
     })
   );
-  monScreen.position.set(0, 0.96, -0.5);
-  const monStand = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.22, 0.08), darkMat);
-  monStand.position.set(0, 0.78, -0.5);
+  monScreen.position.set(0, 0.9, -0.62);
+  const monStand = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.18, 0.08), darkMat);
+  monStand.position.set(0, 0.74, -0.62);
   const keyboard = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.025, 0.16), darkMat);
-  keyboard.position.set(0, 0.73, -0.24);
-  const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.08, 0.26, 10), makePastelMat(accentHex, 0.5));
-  lamp.position.set(0.52, 0.85, -0.42);
+  keyboard.position.set(0, 0.71, -0.34);
+  const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.08, 0.22, 10), makePastelMat(accentHex, 0.55));
+  lamp.position.set(0.5, 0.81, -0.52);
   g.add(monScreen, monStand, keyboard, lamp);
 
-  // Cozy ergonomic chair on agent side
-  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 0.42), makePastelMat(accentHex, 0.65));
-  seat.position.set(0, 0.42, 0.24);
-  const back = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.38, 0.08), makePastelMat(accentHex, 0.65));
-  back.position.set(0, 0.62, 0.42);
-  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.14, 0.38, 10), darkMat);
-  stem.position.set(0, 0.2, 0.24);
+  // Sleek low studio chair so Kenney 3D avatars remain completely visible
+  const slateMat = makePastelMat('#475569', 0.65);
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.07, 0.4), makePastelMat(accentHex, 0.68));
+  seat.position.set(0, 0.28, 0.22);
+  const back = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.16, 0.07), slateMat);
+  back.position.set(0, 0.38, 0.4);
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.13, 0.24, 10), darkMat);
+  stem.position.set(0, 0.13, 0.22);
   g.add(seat, back, stem);
   return g;
 }
@@ -797,13 +798,38 @@ export class VillageSceneEngine {
     gardenLawn.receiveShadow = true;
     this.archGroup.add(gardenLawn);
 
-    const pond = new THREE.Mesh(
-      new THREE.BoxGeometry(7.8, 0.06, 1.9),
-      makePastelMat('#BEE3F8', 0.22)
+    const pondRim = new THREE.Mesh(
+      new THREE.BoxGeometry(8.2, 0.07, 2.25),
+      makePastelMat('#CBB89D', 0.88)
     );
-    pond.position.set(-4.0, -0.11, 14.35);
+    pondRim.position.set(-4.0, -0.12, 14.35);
+    pondRim.receiveShadow = true;
+    this.archGroup.add(pondRim);
+
+    const pond = new THREE.Mesh(
+      new THREE.BoxGeometry(7.7, 0.06, 1.85),
+      makePastelMat('#63B8E6', 0.68)
+    );
+    pond.position.set(-4.0, -0.09, 14.35);
     pond.receiveShadow = true;
     this.archGroup.add(pond);
+
+    const lilyPadA = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.28, 0.28, 0.02, 14),
+      makePastelMat('#84C498', 0.85)
+    );
+    lilyPadA.position.set(-5.7, -0.05, 14.2);
+    const lilyPadB = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.22, 0.22, 0.02, 14),
+      makePastelMat('#84C498', 0.85)
+    );
+    lilyPadB.position.set(-2.3, -0.05, 14.55);
+    const lotus = new THREE.Mesh(
+      new THREE.SphereGeometry(0.11, 10, 8),
+      makePastelMat('#F8C8DC', 0.7)
+    );
+    lotus.position.set(-5.7, 0.01, 14.2);
+    this.archGroup.add(lilyPadA, lilyPadB, lotus);
 
     const entranceWalk = new THREE.Mesh(
       new THREE.BoxGeometry(2.6, 0.07, 2.6),
@@ -1023,7 +1049,8 @@ export class VillageSceneEngine {
   _applyGpuSettings() {
     if (!this.renderer) return;
     const isEco = this.gpuMode === 'eco';
-    this.renderer.setPixelRatio(isEco ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver === true;
+    this.renderer.setPixelRatio(isEco || isAutomated ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = !isEco;
     if (this.sunLight) {
       this.sunLight.castShadow = !isEco;
@@ -1116,6 +1143,34 @@ export class VillageSceneEngine {
     this.fxGroup.add(mesh);
     this.activePackets.push({ mesh, curve, progress: 0 });
     this.needsRender = true;
+
+    // Trigger physical corridor walk excursion for specialists on worker start / handoff / artifact submit
+    if (
+      type === 'worker_session.started' ||
+      type.startsWith('handoff.') ||
+      type === 'artifact.submitted'
+    ) {
+      const payload = entry.redacted_payload || {};
+      const moverId =
+        payload.agent_id ||
+        payload.to_agent_id ||
+        payload.owner_agent_id ||
+        entry.actor_id;
+      const mover = moverId ? this.agentEntries.get(moverId) : null;
+      if (
+        mover &&
+        !mover.stateData?.visual?.isMaster &&
+        mover.stateData?.villageState !== 'IN_MEETING' &&
+        mover.waypoints.length === 0 &&
+        mover.stateData?.anchor
+      ) {
+        const curArr = [mover.group.position.x, mover.group.position.y, mover.group.position.z];
+        const midTarget = type === 'artifact.submitted' ? [-11.2, 0, 0.2] : [-4.0, 0, 0.65];
+        const outbound = findCorridorPath(curArr, midTarget);
+        const inbound = findCorridorPath(midTarget, mover.stateData.anchor);
+        mover.waypoints = [...outbound, ...inbound].map((pt) => new THREE.Vector3(...pt));
+      }
+    }
   }
 
   _disposePacket(pkt) {
@@ -1357,7 +1412,7 @@ export class VillageSceneEngine {
       .then((gltf) => {
         if (this.disposed || !this.agentEntries.has(entry.agentId)) return;
         const cloned = SkeletonUtils.clone(gltf.scene);
-        cloned.scale.setScalar(1.3 * (scaleFactor || 1.0));
+        cloned.scale.setScalar(1.42 * (scaleFactor || 1.0));
         cloned.traverse((node) => {
           node.userData = { pickType: 'agent', agentId: entry.agentId };
           if (node.isMesh) {
@@ -1375,6 +1430,8 @@ export class VillageSceneEngine {
           entry.actions.set(clip.name, mixer.clipAction(clip));
         }
         this._playEntryClip(entry, entry.stateData?.animationClip || initialClip || 'idle');
+        mixer.update(0.016);
+        this.needsRender = true;
       })
       .catch(() => {
         // Keep clean procedural chibi placeholder if GLB fails offline
@@ -1555,7 +1612,8 @@ export class VillageSceneEngine {
     if (this.disposed || this.paused) return;
     this.rafId = requestAnimationFrame(this._animate);
     if (typeof document !== 'undefined' && document.hidden) return;
-    const minInterval = this.gpuMode === 'eco' ? 66 : 32;
+    const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver === true;
+    const minInterval = this.gpuMode === 'eco' ? 66 : isAutomated ? 85 : 32;
     if (now - this.lastRenderTime < minInterval) return;
     this.lastRenderTime = now;
 
@@ -1644,11 +1702,11 @@ export class VillageSceneEngine {
       Array.from(this.agentEntries.values()).some(
         (e) => e.waypoints.length > 0 || (e.stateData?.villageState && e.stateData.villageState !== 'IDLE')
       );
-    if (this.gpuMode === 'eco' && !hasMotion && !this.needsRender) {
+    const controlsChanged = Boolean(this.controls?.update());
+    if ((this.gpuMode === 'eco' || isAutomated) && !hasMotion && !this.needsRender && !controlsChanged) {
       return;
     }
     this.needsRender = false;
-    this.controls.update();
     this.renderer.render(this.scene, this.camera);
     this.labelRenderer?.render(this.scene, this.camera);
   };

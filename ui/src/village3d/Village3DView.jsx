@@ -77,6 +77,11 @@ export function Village3DView({ routeParams }) {
   const [selectedAgentState, setSelectedAgentState] = useState(null);
   const [engines, setEngines] = useState([]);
   const [latestQaVerdict, setLatestQaVerdict] = useState(null);
+  const [manualPatrolActive, setManualPatrolActive] = useState(false);
+  const [patrolStepIndex, setPatrolStepIndex] = useState(0);
+  const [playbackTick, setPlaybackTick] = useState(0);
+  const [sseMeetingExpiries, setSseMeetingExpiries] = useState(() => ({}));
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     let cancelled = false;
@@ -111,6 +116,100 @@ export function Village3DView({ routeParams }) {
     };
   }, [latestQaTask?.task_id, latestQaTask?.status]);
 
+  const recentMeetingIds = useMemo(() => {
+    const ids = new Set();
+    for (const [mid, exp] of Object.entries(sseMeetingExpiries)) {
+      if (exp > nowMs) ids.add(mid);
+    }
+    for (const m of meetings || []) {
+      const stamp = Date.parse(m.closed_at || m.updated_at || m.created_at || '');
+      if (Number.isFinite(stamp) && nowMs - stamp < 15000 && nowMs - stamp >= -2000) {
+        ids.add(m.meeting_id);
+      }
+    }
+    return ids;
+  }, [meetings, sseMeetingExpiries, nowMs]);
+
+  const activeInspectionTask = useMemo(
+    () =>
+      (tasks || []).find((t) => {
+        if (!['QUEUED', 'ASSIGNED', 'RUNNING'].includes(String(t.status || '').toUpperCase())) {
+          return false;
+        }
+        return /test giao diện|kiểm tra giao diện|đi tới các phòng|đi qua các phòng|tuần tra|kiểm tra các phòng|kiểm tra văn phòng/i.test(
+          `${t.title || ''} ${t.description || ''}`
+        );
+      }) || null,
+    [tasks]
+  );
+
+  const patrolActive = manualPatrolActive || Boolean(activeInspectionTask);
+
+  const baseWorldDeps = useMemo(
+    () => deriveVillageWorldState({ overview, tasks, departments, agents: [], meetings: [] }).departmentLayouts,
+    [overview, tasks, departments]
+  );
+
+  const patrolStops = useMemo(() => {
+    const roomStops = (baseWorldDeps || []).map((d) => {
+      const dzOff = d.doorFace === 'south' ? 1.55 : d.doorFace === 'north' ? -1.55 : 0;
+      return {
+        department_id: d.department_id,
+        label: d.shortName || d.name,
+        targetPos: [d.position[0], 0, d.position[2] + dzOff],
+        facingYaw: d.facingYaw ?? 0,
+        speechText: `🔍 Kiểm tra: ${d.shortName || d.name}`,
+      };
+    });
+    return [
+      ...roomStops,
+      {
+        department_id: null,
+        label: 'Phòng Họp Kính',
+        targetPos: [4.0, 0, 1.5],
+        facingYaw: Math.PI,
+        speechText: '🔍 Kiểm tra: Phòng Họp Kính',
+      },
+      {
+        department_id: null,
+        label: 'Trạm Hạ Tầng & Vault',
+        targetPos: [4.0, 0, 7.2],
+        facingYaw: 0,
+        speechText: '🔍 Kiểm tra: Hạ Tầng & Kho Vault',
+      },
+    ];
+  }, [baseWorldDeps]);
+
+  useEffect(() => {
+    if (!patrolActive || patrolStops.length === 0) {
+      setPatrolStepIndex(0);
+      return undefined;
+    }
+    const timer = setInterval(() => {
+      setPatrolStepIndex((prev) => {
+        const next = prev + 1;
+        if (manualPatrolActive && !activeInspectionTask && next >= patrolStops.length) {
+          setManualPatrolActive(false);
+          return 0;
+        }
+        return next % patrolStops.length;
+      });
+    }, 2600);
+    return () => clearInterval(timer);
+  }, [patrolActive, manualPatrolActive, activeInspectionTask, patrolStops.length]);
+
+  useEffect(() => {
+    const hasRunning = (overview?.active_tasks || 0) > 0 || recentMeetingIds.size > 0;
+    if (!hasRunning) return undefined;
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+      setPlaybackTick((t) => (t + 1) % 100000);
+    }, 2400);
+    return () => clearInterval(timer);
+  }, [overview?.active_tasks, recentMeetingIds.size]);
+
+  const currentPatrolStop = patrolActive && patrolStops.length > 0 ? patrolStops[patrolStepIndex % patrolStops.length] : null;
+
   const worldState = useMemo(
     () =>
       deriveVillageWorldState({
@@ -123,8 +222,24 @@ export function Village3DView({ routeParams }) {
         notifications,
         engines,
         latestQaVerdict,
+        recentMeetingIds,
+        patrolStop: currentPatrolStop,
+        meetingPlaybackTick: playbackTick,
       }),
-    [overview, tasks, departments, agents, meetings, actionInbox, notifications, engines, latestQaVerdict]
+    [
+      overview,
+      tasks,
+      departments,
+      agents,
+      meetings,
+      actionInbox,
+      notifications,
+      engines,
+      latestQaVerdict,
+      recentMeetingIds,
+      currentPatrolStop,
+      playbackTick,
+    ]
   );
 
   const handleSelectObject = useCallback((spec) => {
@@ -231,6 +346,15 @@ export function Village3DView({ routeParams }) {
     if (!subscribeVillageEvents) return undefined;
     return subscribeVillageEvents((entry) => {
       engineRef.current?.enqueueFxEvent?.(entry);
+      const evType = String(entry?.event_type || '').toLowerCase();
+      if (evType.startsWith('meeting.')) {
+        const mid = entry?.redacted_payload?.meeting_id || entry?.entity_id;
+        if (mid) {
+          const ts = Date.now();
+          setNowMs(ts);
+          setSseMeetingExpiries((prev) => ({ ...prev, [mid]: ts + 15000 }));
+        }
+      }
     });
   }, [subscribeVillageEvents]);
 
@@ -301,6 +425,11 @@ export function Village3DView({ routeParams }) {
         onToggleCatalog={() => setCatalogOpen((prev) => !prev)}
         onFocusPreset={(preset) => engineRef.current?.focusCamera?.(preset)}
         onOpenInboxDrawer={handleOpenInboxDrawer}
+        patrolActive={patrolActive}
+        onTogglePatrol={() => {
+          setPatrolStepIndex(0);
+          setManualPatrolActive((prev) => !prev);
+        }}
         refreshAll={refreshAll}
       />
 

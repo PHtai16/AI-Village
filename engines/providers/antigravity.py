@@ -526,6 +526,24 @@ class AntigravityEngineAdapter(EngineAdapter):
         finally:
             proc_done.set()
         mapped_events = [self._map_stream_event(ev, connection_id) for ev in stream_res.events]
+        final_text = (stream_res.response_text or "").strip()
+        if not final_text and stream_res.events:
+            delta_chunks: list[str] = []
+            for ev in stream_res.events:
+                payload = ev.redacted_payload or {}
+                txt = (
+                    payload.get("delta")
+                    or payload.get("text")
+                    or payload.get("message")
+                    or payload.get("content")
+                    or ""
+                )
+                if isinstance(txt, str) and txt.strip():
+                    if ev.event_type == "text_delta":
+                        delta_chunks.append(txt)
+                    elif ev.event_type == "execution_completed" and not delta_chunks:
+                        delta_chunks.append(txt)
+            final_text = "".join(delta_chunks).strip()
         return EngineResult(
             request_id=request.request_id,
             provider_id=self.provider_id,
@@ -534,7 +552,7 @@ class AntigravityEngineAdapter(EngineAdapter):
             model_id=stream_res.model_id or model_id,
             platform_kind=self.platform_kind,
             status=cast(EngineExecutionStatus, stream_res.status),
-            response_text=stream_res.response_text,
+            response_text=final_text or stream_res.response_text,
             observed_tool_names=list(stream_res.observed_tool_names),
             session_reference=self._build_session_reference(
                 request.session_reference,

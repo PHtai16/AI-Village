@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 from typing import Any
 
 from core.agents.registry import AgentRegistryService
@@ -1652,14 +1653,18 @@ class ApplicationReadService:
                 ),
                 None,
             )
-            if preferred is not None and len(text_items) == 1:
-                direct_answer = preferred.text_preview
-            elif preferred is not None and preferred.relative_path.lower().endswith("answer.md"):
+            if preferred is not None and (
+                len(text_items) == 1 or preferred.relative_path.lower().endswith("answer.md")
+            ):
                 direct_answer = preferred.text_preview
             elif len(text_items) == 1:
                 direct_answer = text_items[0].text_preview
             else:
-                direct_answer = text_items[-1].text_preview
+                sections: list[str] = []
+                for it in text_items:
+                    fname = PurePosixPath(it.relative_path.replace("\\", "/")).name
+                    sections.append(f"### 📄 {fname} ({it.owner_agent_id})\n{it.text_preview}")
+                direct_answer = "\n\n---\n\n".join(sections)[:6000]
 
         qa_res = self.get_qa_result(GetQaResultQuery(task_id=task_id, auth_context=auth_context))
         decision_summary: str | None = None

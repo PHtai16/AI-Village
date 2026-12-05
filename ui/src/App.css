@@ -2053,6 +2053,13 @@ textarea {
   background: #fff0b5;
 }
 
+.v25-preset-btn-active {
+  background: #d1fae5;
+  border-color: #10b981;
+  color: #065f46;
+  font-weight: 700;
+}
+
 .v25-submit-notice {
   font-size: 0.76rem;
   font-weight: 600;

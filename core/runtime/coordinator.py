@@ -950,8 +950,24 @@ class ApplicationCoordinator:
                 "expected_outputs",
             )
             disk_candidate = self._config.workspace_root / clean_rel
-            if disk_candidate.is_file():
-                content_bytes = disk_candidate.read_bytes()
+            task_base_dir = self._config.workspace_root / "workspace" / task.task_id
+            outputs_dir = task_base_dir / "outputs"
+            fallback_candidates = [
+                disk_candidate,
+                outputs_dir / Path(clean_rel).name,
+                outputs_dir / clean_rel,
+                task_base_dir / clean_rel,
+                task_base_dir / Path(clean_rel).name,
+            ]
+            resolved_candidate = next(
+                (cand for cand in fallback_candidates if cand.is_file() and cand.stat().st_size > 0),
+                None,
+            )
+            if resolved_candidate is not None:
+                content_bytes = resolved_candidate.read_bytes()
+                if resolved_candidate != disk_candidate:
+                    disk_candidate.parent.mkdir(parents=True, exist_ok=True)
+                    disk_candidate.write_bytes(content_bytes)
             else:
                 target_file = self._config.workspace_root / clean_rel
                 target_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1157,7 +1173,8 @@ class ApplicationCoordinator:
             if not necessity.meeting_required:
                 return lease
 
-            participants = ["core.master"] + [aid for aid in distinct_workers if aid != "core.master"]
+            participants = (["core.master"] + [aid for aid in distinct_workers if aid != "core.master"])[:10]
+            participant_set = set(participants)
             open_ts = self._next_ts(floor=eval_ts)
             opened = self._meeting_coordinator.open_meeting(
                 MeetingOpenRequest(
@@ -1181,6 +1198,8 @@ class ApplicationCoordinator:
                 if producer is None:
                     continue
                 worker_id, _sess_id, art_ids = producer
+                if worker_id not in participant_set:
+                    continue
                 worker_auth = TrustedAuthContext(
                     actor_id=worker_id,
                     actor_kind="worker_agent",
@@ -1191,19 +1210,27 @@ class ApplicationCoordinator:
                 )
                 cur_ts = self._next_ts(floor=cur_ts)
                 art_label = ", ".join(art_ids) if art_ids else "no binary artifacts"
-                self._meeting_coordinator.submit_turn(
-                    MeetingTurnRequest(
-                        meeting_id=meeting_id,
-                        round_number=1,
-                        speaker_id=worker_id,
-                        turn_kind="PROPOSAL",
-                        statement=f"Step '{sid}' completed cleanly; produced outputs: {art_label}.",
-                        evidence_references=list(art_ids),
-                        auth_context=worker_auth,
-                        timestamp=cur_ts,
-                        correlation_id=corr_id,
+                try:
+                    self._meeting_coordinator.submit_turn(
+                        MeetingTurnRequest(
+                            meeting_id=meeting_id,
+                            round_number=1,
+                            speaker_id=worker_id,
+                            turn_kind="PROPOSAL",
+                            statement=f"Step '{sid}' completed cleanly; produced outputs: {art_label}.",
+                            evidence_references=list(art_ids),
+                            auth_context=worker_auth,
+                            timestamp=cur_ts,
+                            correlation_id=corr_id,
+                        )
                     )
-                )
+                except Exception as turn_exc:
+                    logger.debug(
+                        "Stopping extra auto-meeting turns for task '%s' before Master decision: %s",
+                        task.task_id,
+                        turn_exc,
+                    )
+                    break
 
             all_art_ids = [aid for aid, _ in produced_artifacts]
             dec_ts = self._next_ts(floor=cur_ts)
@@ -1927,6 +1954,16 @@ class ApplicationCoordinator:
                             if attempt == 0
                             else f"step:{pending_run.run_id}:{step_id}:att{attempt}"
                         )
+                        step_brief_parts: list[str] = []
+                        if task.title or task.description:
+                            step_brief_parts.append(
+                                f"TASK_TITLE: {task.title or ''}\nTASK_BRIEF:\n{task.description or ''}".strip()
+                            )
+                        step_extra = getattr(step_cfg, "additional_context", None) if step_cfg else None
+                        if step_extra:
+                            step_brief_parts.append(str(step_extra))
+                        combined_step_context = "\n\n".join(part for part in step_brief_parts if part).strip()[:8000] or None
+
                         worker_req = WorkerExecutionRequest(
                             task_id=task.task_id,
                             plan_id=applied_plan.plan_id,
@@ -1950,6 +1987,7 @@ class ApplicationCoordinator:
                             handoff_ids=acked_handoff_ids,
                             require_acknowledged_handoffs=bool(acked_handoff_ids),
                             expected_artifacts=list(plan_step.expected_outputs),
+                            additional_context=combined_step_context,
                             lease_id=lease.lease_id,
                             lease_owner_token=lease.owner_token,
                             lease_fencing_token=lease.fencing_token,

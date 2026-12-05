@@ -11,7 +11,7 @@ function getHumanProgressLabel(task, activeMeetingsCount) {
   if (st === 'ASSIGNED') return '🧭 Master đã phân công nhân sự phụ trách...';
   if (st === 'RUNNING') {
     return activeMeetingsCount > 0
-      ? '🤝 Đội ngũ đang họp chốt phương án tại Phòng Kính...'
+      ? '🤝 Đội ngũ đang họp bàn chốt phương án tại Phòng Họp Kính...'
       : '⚡ Đội ngũ đang phân tích và soạn câu trả lời...';
   }
   if (st === 'COMPLETED') return '✅ Đã hoàn thành và có câu trả lời';
@@ -35,6 +35,8 @@ export function FloatingHud({
   onToggleCatalog,
   onFocusPreset,
   onOpenInboxDrawer,
+  patrolActive = false,
+  onTogglePatrol,
   refreshAll,
 }) {
   const [prompt, setPrompt] = useState('');
@@ -364,6 +366,16 @@ export function FloatingHud({
             <button type="button" className="v25-preset-btn" onClick={() => onFocusPreset('servers')}>
               Hạ tầng
             </button>
+            {onTogglePatrol ? (
+              <button
+                type="button"
+                data-testid="village-patrol-btn"
+                className={patrolActive ? 'v25-preset-btn v25-preset-btn-active' : 'v25-preset-btn'}
+                onClick={onTogglePatrol}
+              >
+                {patrolActive ? '⏹ Dừng tuần tra' : '🚶 Tuần tra 9 Phòng'}
+              </button>
+            ) : null}
             {latestCompleted && (!displayTask || cardHidden) ? (
               <button
                 type="button"

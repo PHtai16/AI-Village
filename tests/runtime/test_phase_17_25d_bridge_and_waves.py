@@ -924,6 +924,18 @@ def test_stage1_stage2_slideover_pip_accent_search_and_split_diff(tmp_path: Path
             page.get_by_role("button", name="Khu Phòng ban").click()
             page.get_by_label("Chế độ đồ họa 3D").select_option("eco")
             page.wait_for_timeout(200)
+
+            # 5. Switch back to 2.5D Chuẩn and verify live 9-Room Patrol Tour + zero storage leakage
+            page.get_by_label("Chế độ đồ họa 3D").select_option("high")
+            patrol_btn = page.get_by_test_id("village-patrol-btn")
+            patrol_btn.wait_for(timeout=5000)
+            patrol_btn.click()
+            page.get_by_role("button", name="⏹ Dừng tuần tra").wait_for(timeout=5000)
+            page.wait_for_timeout(350)
+            patrol_btn.click()
+            page.get_by_role("button", name="🚶 Tuần tra 9 Phòng").wait_for(timeout=5000)
+            ls_len = page.evaluate("() => window.localStorage.length + window.sessionStorage.length")
+            assert ls_len == 0
             assert not page_errors, f"Uncaught errors: {page_errors}"
 
             ctx.close()
@@ -931,4 +943,128 @@ def test_stage1_stage2_slideover_pip_accent_search_and_split_diff(tmp_path: Path
     finally:
         srv.should_exit = True
         th.join(timeout=5.0)
+        shutdown_application(container)
+
+
+def test_spatial_inspection_routing_output_recovery_and_multistep_direct_answer(tmp_path: Path) -> None:
+    """Verify spatial prompts trigger full planning, nested outputs/ writes recover cleanly, and multi-step answers combine."""
+    from core.orchestration.planning import is_direct_conversational_query, is_spatial_inspection_prompt
+    from core.orchestration.planning_models import PlanStepSpec
+    from core.runtime.coordinator import PipelineExecutionRequest
+
+    assert is_spatial_inspection_prompt("kêu thằng master đi tới các phòng để test giao diện đi") is True
+    assert is_direct_conversational_query("kêu thằng master đi tới các phòng để test giao diện được không?") is False
+
+    class _DiskOutputOnlyAdapter(_WaveAndPlanTestAdapter):
+        def execute_cancellable(
+            self,
+            request: EngineRequest,
+            *,
+            connection: Any = None,
+            on_event: Any = None,
+            cancel_event: Any = None,
+            on_cancel_controller: Any = None,
+        ) -> EngineResult:
+            ws = Path(request.workspace_path or str(tmp_path))
+            # Simulate CLI writing relative inside workspace/{task_id}/outputs instead of returning response_text
+            task_id_meta = str(request.metadata.get("task_id") or "")
+            step_id_meta = str(request.metadata.get("step_id") or "")
+            if step_id_meta == "step_research":
+                f1 = ws / f"{step_id_meta}.md"
+                f1.parent.mkdir(parents=True, exist_ok=True)
+                f1.write_text("# Nghiên cứu từ Phòng Nghiên cứu\nĐã kiểm tra đủ dữ liệu.", encoding="utf-8")
+            elif step_id_meta == "step_qa":
+                nested = ws / "workspace" / task_id_meta / "outputs" / "qa_audit.md"
+                nested.parent.mkdir(parents=True, exist_ok=True)
+                nested.write_text("# Báo cáo QA độc lập\nToàn bộ khu vực đều đạt.", encoding="utf-8")
+            res = super().execute_cancellable(
+                request,
+                connection=connection,
+                on_event=on_event,
+                cancel_event=cancel_event,
+                on_cancel_controller=on_cancel_controller,
+            )
+            if step_id_meta in {"step_research", "step_qa"}:
+                return res.model_copy(update={"response_text": ""})
+            return res
+
+    plan_json = json.dumps(
+        {
+            "status": "VALIDATED",
+            "goal_summary": "Inspect UI rooms and summarize findings",
+            "assumptions": [],
+            "missing_information": [],
+            "steps": [
+                {
+                    "step_id": "step_research",
+                    "order": 0,
+                    "title": "Inspect Research room",
+                    "description": "Write room check report",
+                    "depends_on": [],
+                    "required_capabilities": ["data_analysis"],
+                    "input_formats": ["text"],
+                    "output_formats": ["workspace_file_artifact"],
+                    "expected_inputs": [],
+                    "expected_outputs": ["workspace/{task_id}/outputs/step_research.md"],
+                    "allowed_read_paths": [],
+                    "allowed_write_paths": ["workspace/{task_id}/outputs/step_research.md"],
+                    "required_tools": [],
+                    "acceptance_criteria": ["Real markdown authored"],
+                    "proposed_agent_ids": ["marketing.data_analyst"],
+                    "requires_human_approval": False,
+                },
+                {
+                    "step_id": "step_qa",
+                    "order": 1,
+                    "title": "Audit QA room",
+                    "description": "Audit UI compliance",
+                    "depends_on": ["step_research"],
+                    "required_capabilities": ["security_audit"],
+                    "input_formats": ["text"],
+                    "output_formats": ["workspace_file_artifact"],
+                    "expected_inputs": ["workspace/{task_id}/outputs/step_research.md"],
+                    "expected_outputs": ["workspace/{task_id}/outputs/qa_audit.md"],
+                    "allowed_read_paths": ["workspace/{task_id}/outputs/step_research.md"],
+                    "allowed_write_paths": ["workspace/{task_id}/outputs/qa_audit.md"],
+                    "required_tools": [],
+                    "acceptance_criteria": ["QA report authored"],
+                    "proposed_agent_ids": ["qa.security_auditor"],
+                    "requires_human_approval": False,
+                },
+            ],
+            "acceptance_criteria": ["Both real artifacts recovered"],
+            "routing_proposal": {"engine_id": "antigravity", "provider_id": "antigravity", "routing_reason": "test"},
+        }
+    )
+
+    adapter = _DiskOutputOnlyAdapter(plan_json_text=plan_json)
+    reg = EngineRegistry()
+    reg.register_adapter(adapter, set_default_for_provider=True)
+    container = build_application_container(
+        _make_cfg(tmp_path, seed_r1=True),
+        overrides=ApplicationOverrides(engine_registry=reg),
+        now=_utc(),
+    )
+    app = create_api_app(
+        container,
+        auth_resolver=LocalPolicyAuthResolver(api_token=None, actor_id="operator.alice"),
+        owns_container=False,
+    )
+    try:
+        res = container.coordinator.execute_pipeline(
+            PipelineExecutionRequest(
+                prompt="Kêu thằng Master đi tới các phòng kiểm tra giao diện",
+                title="Test UI Across Rooms",
+                auto_plan=True,
+                auto_meeting=True,
+                auth_context=_op_auth(),
+                timestamp=_utc(2),
+            )
+        )
+        assert res.task_status == "COMPLETED"
+        bundle = TestClient(app).get(f"/api/v1/tasks/{res.task_id}/deliverables").json()
+        assert "Completed step " not in (bundle["direct_answer"] or "")
+        assert "Phòng Nghiên cứu" in (bundle["direct_answer"] or "")
+        assert "Báo cáo QA độc lập" in (bundle["direct_answer"] or "")
+    finally:
         shutdown_application(container)

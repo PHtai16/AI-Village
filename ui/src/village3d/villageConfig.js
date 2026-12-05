@@ -466,23 +466,70 @@ export function deriveVillageWorldState({
   notifications = [],
   engines = [],
   latestQaVerdict = null,
+  recentMeetingIds = null,
+  patrolStop = null,
+  meetingPlaybackTick = 0,
 }) {
   const taskById = new Map();
   (tasks || []).forEach((t) => {
     taskById.set(t.task_id, t);
   });
 
+  const recentSet = recentMeetingIds instanceof Set ? recentMeetingIds : new Set(recentMeetingIds || []);
   const activeMeetings = (meetings || []).filter((m) => {
+    if (recentSet.has(m.meeting_id)) return true;
     const st = String(m.status || '').toUpperCase();
-    return st && !['CLOSED', 'COMPLETED', 'DECIDED', 'CANCELLED'].includes(st);
+    const isOpen = st && !['CLOSED', 'COMPLETED', 'DECIDED', 'CANCELLED'].includes(st);
+    if (!isOpen) return false;
+    const parentTask = m.task_id ? taskById.get(m.task_id) : null;
+    const parentStatus = String(parentTask?.status || '').toUpperCase();
+    if (parentTask && ['COMPLETED', 'FAILED', 'CANCELLED'].includes(parentStatus)) {
+      return false;
+    }
+    return true;
   });
   const meetingParticipantIds = new Set();
+  const meetingQuoteByAgent = new Map();
+  let highlightedSpeakerId = null;
   activeMeetings.forEach((m) => {
-    (m.participant_ids || m.participant_agent_ids || []).forEach((aid) => meetingParticipantIds.add(aid));
+    meetingParticipantIds.add('core.master');
+    const plist = m.participant_ids || m.participant_agent_ids || [];
+    plist.forEach((aid) => meetingParticipantIds.add(aid));
+    const turns = Array.isArray(m.turns) ? m.turns : [];
+    if (turns.length > 0) {
+      const highlightedTurn = turns[meetingPlaybackTick % turns.length];
+      if (highlightedTurn?.speaker_id && highlightedTurn?.content) {
+        highlightedSpeakerId = highlightedTurn.speaker_id;
+        meetingQuoteByAgent.set(
+          highlightedTurn.speaker_id,
+          `💬 ${String(highlightedTurn.content).slice(0, 34)}`
+        );
+      }
+    } else {
+      const nonMaster = plist.filter((aid) => aid !== 'core.master');
+      if (nonMaster.length > 0 && !highlightedSpeakerId) {
+        highlightedSpeakerId = nonMaster[meetingPlaybackTick % nonMaster.length];
+      }
+    }
   });
 
   const deptLayouts = computeDepartmentLayout(departments);
   const deptLayoutMap = new Map(deptLayouts.map((d) => [d.department_id, d]));
+
+  // Detect active specialist departments first so Master physically walks to active rooms
+  const runningDepts = [];
+  (agents || []).forEach((ag) => {
+    if (ag.agent_id === 'core.master') return;
+    const assignedTask = ag.assigned_task_id ? taskById.get(ag.assigned_task_id) : null;
+    const rt = String(ag.runtime_session_status || '').toUpperCase();
+    const ts = String(assignedTask?.status || '').toUpperCase();
+    if (['RUNNING', 'ACTIVE', 'BUSY', 'EXECUTING'].includes(rt) || ts === 'RUNNING') {
+      const dLayout = deptLayoutMap.get(ag.department);
+      if (dLayout) runningDepts.push(dLayout);
+    }
+  });
+  const hasQueuedTasks = (overview?.queued_tasks || 0) > 0;
+  const hasActiveTasks = (overview?.active_tasks || 0) > 0;
 
   const agentStates = {};
   const agentsByDept = new Map();
@@ -496,7 +543,11 @@ export function deriveVillageWorldState({
     let animationClip = 'idle';
     let stateLabel = 'Rảnh (Idle)';
 
-    if (meetingParticipantIds.has(ag.agent_id)) {
+    if (visual.isMaster && patrolStop) {
+      villageState = 'RUNNING';
+      animationClip = 'interact-right';
+      stateLabel = 'Đang tuần tra';
+    } else if (meetingParticipantIds.has(ag.agent_id)) {
       villageState = 'IN_MEETING';
       animationClip = 'sit';
       stateLabel = 'Đang họp';
@@ -511,23 +562,45 @@ export function deriveVillageWorldState({
       villageState = 'RUNNING';
       animationClip = 'interact-right';
       stateLabel = 'Đang thực thi';
-    } else if (visual.isMaster && (overview?.active_tasks || 0) > 0) {
+    } else if (visual.isMaster && (hasActiveTasks || hasQueuedTasks)) {
       villageState = 'RUNNING';
       animationClip = 'interact-right';
-      stateLabel = 'Đang điều phối';
+      stateLabel = hasActiveTasks ? 'Đang điều phối' : 'Đang lập kế hoạch';
+    } else if (patrolStop && patrolStop.department_id && ag.department === patrolStop.department_id) {
+      animationClip = 'interact-right';
+      stateLabel = 'Đón Master kiểm tra';
     }
 
-    // Assign exact Dollhouse coordinates inside Master Hub, Meeting Table, or Room Desk slot
+    // Assign exact Dollhouse coordinates inside Master Hub, Meeting Table, Patrol Doorway, or Room Desk slot
     let anchor = [-4.0, 0, 0.75];
     let yaw = 0;
+    let masterCorridorDept = null;
     if (villageState === 'IN_MEETING') {
       const seatIndex = Array.from(meetingParticipantIds).indexOf(ag.agent_id);
       const seatAngle = (seatIndex / Math.max(1, meetingParticipantIds.size)) * Math.PI * 2;
       anchor = [4.0 + Math.cos(seatAngle) * 1.55, 0, 0.2 + Math.sin(seatAngle) * 1.55];
       yaw = Math.atan2(4.0 - anchor[0], 0.2 - anchor[2]);
     } else if (visual.isMaster) {
-      anchor = [-4.0, 0, 0.65];
-      yaw = Math.PI;
+      if (patrolStop?.targetPos) {
+        anchor = patrolStop.targetPos;
+        yaw = patrolStop.facingYaw ?? 0;
+      } else if (hasActiveTasks && runningDepts.length > 0) {
+        masterCorridorDept = runningDepts[meetingPlaybackTick % runningDepts.length];
+        const dzOff =
+          masterCorridorDept.doorFace === 'south'
+            ? 2.15
+            : masterCorridorDept.doorFace === 'north'
+            ? -2.15
+            : 0;
+        anchor = [masterCorridorDept.position[0], 0, masterCorridorDept.position[2] + dzOff];
+        yaw = masterCorridorDept.facingYaw ?? 0;
+      } else if (hasQueuedTasks) {
+        anchor = [-12.0, 0, -5.8];
+        yaw = Math.PI;
+      } else {
+        anchor = [-4.0, 0, 0.65];
+        yaw = Math.PI;
+      }
     } else {
       const dLayout = deptLayoutMap.get(ag.department);
       if (dLayout) {
@@ -550,11 +623,29 @@ export function deriveVillageWorldState({
 
     let speechText = '';
     if (villageState === 'IN_MEETING') {
-      speechText = '💬 Họp chốt phương án...';
+      if (meetingQuoteByAgent.has(ag.agent_id)) {
+        speechText = meetingQuoteByAgent.get(ag.agent_id);
+      } else if (visual.isMaster) {
+        speechText = '🤝 Chủ trì họp chốt phương án...';
+      } else if (ag.agent_id === highlightedSpeakerId) {
+        speechText = '💬 Báo cáo kết quả phòng ban...';
+      }
+    } else if (visual.isMaster && patrolStop) {
+      speechText = patrolStop.speechText || `🔍 Kiểm tra: ${patrolStop.label}`;
     } else if (villageState === 'RUNNING') {
-      speechText = visual.isMaster
-        ? '🧠 Đang điều phối...'
-        : `⚡ ${String(assignedTask?.title || 'Đang xử lý').slice(0, 26)}`;
+      if (visual.isMaster) {
+        if (masterCorridorDept) {
+          speechText = `🧭 Phối hợp: ${masterCorridorDept.shortName || masterCorridorDept.name}`;
+        } else if (hasQueuedTasks && !hasActiveTasks) {
+          speechText = '🧠 Tiếp nhận & chia việc...';
+        } else {
+          speechText = '🧠 Đang điều phối...';
+        }
+      } else {
+        speechText = `⚡ ${String(assignedTask?.title || 'Đang xử lý').slice(0, 26)}`;
+      }
+    } else if (patrolStop && patrolStop.department_id && ag.department === patrolStop.department_id) {
+      speechText = '👋 Sẵn sàng báo cáo Master!';
     } else if (villageState === 'BLOCKED') {
       speechText = '⚠️ Cần kiểm tra';
     }

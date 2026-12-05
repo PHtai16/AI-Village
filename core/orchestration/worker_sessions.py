@@ -1552,9 +1552,12 @@ class WorkerSessionLifecycleService:
             f"Task: {request.task_id} | Run: {stored.binding.run_id} | Session: {stored.session.session_id}\n"
             f"Step: {step.step_id}: {step.title}\n"
             f"Objective: {step.description}\n"
-            f"Working Directory Output Paths (relative to cwd): {', '.join(rel_outputs)}\n"
-            f"Expected Outputs: {', '.join(step.expected_outputs)}\n"
+            f"Target Output Files (write inside current working directory): {', '.join(rel_outputs)}\n"
+            f"Canonical Workspace Paths: {', '.join(step.expected_outputs)}\n"
             f"Acceptance Criteria: {'; '.join(step.acceptance_criteria)}\n"
+            f"Execution Directive: Write complete, concrete Markdown content in Vietnamese directly into "
+            f"{', '.join(rel_outputs) or ', '.join(step.expected_outputs)} inside the current working directory "
+            f"(never write a placeholder line), and also include the full authored Markdown content in your final response.\n"
             f"Workspace Scope: {request.workspace_scope}"
         )
         context_parts: list[str] = [
