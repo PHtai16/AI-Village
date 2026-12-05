@@ -1300,3 +1300,18 @@ Tests / Evidence:
 - Báo cáo nghiệm thu phát hành tại `docs/reviews/PHASE_17_RELEASE_ACCEPTANCE_REPORT.md` xác nhận `Gate cuối: PASS`.
 Blocking issue: Khóa API ngoài (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) và Docker sandbox trên máy trạm vẫn `BLOCKED_BY_ENVIRONMENT`; `54` ca test liên quan môi trường ngoài ở trạng thái `skipped`.
 Next: Lộ trình `133/133` hoàn tất. Khởi động Mission Control qua `python -m api.launcher` hoặc `.\start-ai-village.ps1`.
+
+### Huấn luyện Wave 5: Tri thức Chuẩn, Kiểm chứng L4/L7 và Phối hợp Liên phòng ban (`2026-12-06`)
+ID: P16.5-TRAINING-WAVE-5
+Status: DONE (`LIVE_WAVE_5_VERIFIED_7_OF_7`)
+Scope: `docs/reviews/PHASE_16_5_TRAINING_WAVE_5_REPORT.md`, `docs/PROGRESS.md` (không sửa mã nguồn ứng dụng; dữ liệu runtime lưu trong `.runtime/ai_village.db`).
+Commit target: `docs(learning): record Wave 5 knowledge ingestion, training execution, and acceptance report`
+Acceptance:
+- Tìm kiếm nguồn chính thống (`sqlite.org`, `github.com/fastapi`, `dev.to`, `tailscale.com`, `arxiv.org`) và nạp `4` tài liệu chuẩn vào Knowledge Vault (`knw_9f8852e0be7b494c`, `knw_e0311e2980344a55`, `knw_f31a055013054071`, `knw_cfa76a86e36e40dc`), tăng `knowledge_entry_count` từ `66` lên `70` trước chiến dịch và đạt `77` sau Wave 5.
+- Hoàn tất `Wave 5A` (`cmp_8c6176e70c5140`, `4/4 COMPLETED`, `159018` tokens), `Wave 5B` (`cmp_4458383e83fd4b`, `2/2 COMPLETED`, `78347` tokens) và `Wave 5C` DAG `engineering_delivery` (`task_f4e1ef94e2094844`, `3/3` bước, `132767` tokens, `3` artifact `VERIFIED_PASS`), tổng cộng `7/7 COMPLETED`, `370132` tokens, `938686 ms`, giữ nguyên chi phí USD `null`.
+- Chạy `extract-skills` và `assess` (`asm_6e08a9ec3a704e`) nâng ma trận `29` năng lực từ `MASTERED=6, VERIFIED=19, IN_PROGRESS=1, MISSING_SKILL=3` (`25/29`) lên `MASTERED=6, VERIFIED=22, IN_PROGRESS=0, MISSING_SKILL=1` (`28/29`, `+3 VERIFIED` gồm `it_sqlite_schema_query`, `it_infra_diagnostics`, `skill_transfer_evaluation`) và bổ sung `2` ứng viên skill `skill_it_network_config_review@1.0.0`, `skill_it_sqlite_schema_query@1.0.0` (tổng `5` gói `CANDIDATE` chờ duyệt).
+Tests / Evidence:
+- `GET /api/v1/overview` và `GET /api/v1/learning/overview`: `total_tasks=71`, `completed_tasks=46`, `open_failed_tasks=0`, `pending_approvals_count=0`, `experience_count=65` (`SUCCESSFUL=43, PARTIAL=3, FAILED=19`), `total_measured_tokens=3051254`.
+- Báo cáo chi tiết tại `docs/reviews/PHASE_16_5_TRAINING_WAVE_5_REPORT.md`; kiểm chứng `test_standards_consistency.py`, `test_stage_a_baseline.py` và `git diff --check`.
+Blocking issue: Chỉ còn `1` năng lực chưa đạt `VERIFIED` là `it_reliability_recovery` (`MISSING_SKILL` L4, `practice=0`); các biến khóa API đa mô hình ngoài vẫn chưa cấu hình trên máy trạm (`BLOCKED_BY_ENVIRONMENT`).
+Next: Rà soát duyệt `5` gói kỹ năng `CANDIDATE` và chạy Wave 6 cho năng lực cuối `it_reliability_recovery` (đã mở khóa điều kiện tiên quyết `it_sqlite_schema_query`) để đạt `29/29`.
