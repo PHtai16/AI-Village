@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from engines.antigravity.adapter import AntigravityAdapter
 from engines.antigravity.diagnostics import redact_secrets
-from engines.antigravity.skill_bridge import AntigravitySkillBridge
+from engines.antigravity.skill_bridge import AntigravitySkillBridge, extract_slash_skill_names
 from engines.antigravity.streaming import ProcessHandleController
 from engines.antigravity.models import (
     AntigravityError,
@@ -392,11 +392,22 @@ class AntigravityEngineAdapter(EngineAdapter):
             dept_meta = request.metadata.get("department")
             approved_raw = request.metadata.get("approved_mcps") or ()
             approved_mcps = [str(item) for item in approved_raw if item] if isinstance(approved_raw, (list, tuple, set)) else []
+            meta_skills_raw = request.metadata.get("requested_skills") or ()
+            extra_skills: list[str] = []
+            if isinstance(meta_skills_raw, (list, tuple, set)):
+                for item in meta_skills_raw:
+                    sk = str(item).strip()
+                    if sk and sk not in extra_skills:
+                        extra_skills.append(sk)
+            for sk in extract_slash_skill_names(request.prompt):
+                if sk not in extra_skills:
+                    extra_skills.append(sk)
             prepared_slot = self._skill_bridge.prepare_slot_workspace(
                 ws_dir,
                 agent_id=agent_id_meta.strip(),
                 department=str(dept_meta).strip() if dept_meta else None,
                 approved_mcps=approved_mcps,
+                extra_skills=extra_skills,
             )
             extra_deny_rules = prepared_slot.deny_rules
 

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { RichPromptComposer } from '../components/RichPromptComposer.jsx';
 import { EmptyState, LoadingState, StatusBadge } from '../components/StateBanner.jsx';
 import { apiClient } from '../lib/apiClient.js';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
@@ -18,6 +19,8 @@ export function WorkspaceView({ routeParams }) {
     useMissionControl();
 
   const [prompt, setPrompt] = useState('');
+  const [selectedSkills, setSelectedSkills] = useState([]);
+  const [uploadedFiles, setUploadedFiles] = useState([]);
   const [orchestrationMode, setOrchestrationMode] = useState('auto');
   const [selectedFlowId, setSelectedFlowId] = useState('');
   const [clarifyFirst, setClarifyFirst] = useState(false);
@@ -110,6 +113,7 @@ export function WorkspaceView({ routeParams }) {
     const finalPrompt = directives.length ? `${raw}\n\n${directives.join('\n')}` : raw;
 
     try {
+      const inputRefs = uploadedFiles.map((f) => f.relative_path);
       const created = selectedFlowId
         ? await apiClient.runFlow(selectedFlowId, { prompt: finalPrompt, execute_mode: 'background' })
         : await apiClient.submitTask({
@@ -117,8 +121,12 @@ export function WorkspaceView({ routeParams }) {
             auto_plan: true,
             orchestration_mode: orchestrationMode,
             execute_mode: 'background',
+            skills: selectedSkills,
+            input_references: inputRefs,
           });
       setPrompt('');
+      setSelectedSkills([]);
+      setUploadedFiles([]);
       setSelectedTaskId(created.task_id);
       setSubmitNotice({ ok: true, text: `Đã gửi cho Master xử lý (${created.task_id}).` });
       await refreshAll();
@@ -229,13 +237,25 @@ export function WorkspaceView({ routeParams }) {
       <section className="panel ws-composer" aria-label="Giao việc cho Master">
         <div className="ws-composer-label">GIAO VIỆC CHO MASTER</div>
         <form className="ws-composer-form" onSubmit={handleSubmitJob}>
-          <textarea
-            className="ws-prompt-input"
-            rows={2}
+          <RichPromptComposer
             value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder='Ví dụ: "Hỏi nhanh xem hệ thống có sẵn sàng không" hoặc "Nghiên cứu thị trường AI Agent, phân tích đối thủ và viết báo cáo đề xuất chiến lược."'
-            aria-label="Nhập công việc cho Master"
+            onChange={setPrompt}
+            selectedSkills={selectedSkills}
+            onSkillsChange={setSelectedSkills}
+            attachments={uploadedFiles}
+            onAttachmentsChange={setUploadedFiles}
+            onSubmit={handleSubmitJob}
+            disabled={submitting}
+            rows={2}
+            maxHeight={220}
+            submitOnCtrlEnter
+            ariaLabel="Nhập công việc cho Master"
+            placeholder='Ví dụ: "Hỏi nhanh...", gõ / để gọi Skill, kéo thả hoặc dán Ctrl+V ảnh/tài liệu...'
+            footerRight={
+              <button type="submit" className="btn btn-primary" disabled={submitting || !prompt.trim()}>
+                {submitting ? 'Đang gửi...' : 'Gửi công việc'}
+              </button>
+            }
           />
           <div className="ws-composer-bar">
             <div className="ws-composer-options">
@@ -279,9 +299,6 @@ export function WorkspaceView({ routeParams }) {
                 <span>Thử 1 bước mẫu</span>
               </label>
             </div>
-            <button type="submit" className="btn btn-primary" disabled={submitting || !prompt.trim()}>
-              {submitting ? 'Đang gửi...' : 'Gửi công việc'}
-            </button>
           </div>
           {submitNotice ? (
             <div className={submitNotice.ok ? 'state-box state-info' : 'state-box state-error'}>
@@ -449,6 +466,30 @@ export function WorkspaceView({ routeParams }) {
                     {saveFlowNotice ? <div className="state-box state-info">{saveFlowNotice}</div> : null}
                     {deliverables.direct_answer ? (
                       <pre className="ws-final-answer">{deliverables.direct_answer}</pre>
+                    ) : null}
+                    {(deliverables.artifacts || []).some((a) =>
+                      /\.(png|jpe?g|webp|gif)$/i.test(a.relative_path || '')
+                    ) ? (
+                      <div className="ws-image-preview-grid">
+                        {(deliverables.artifacts || [])
+                          .filter((a) => /\.(png|jpe?g|webp|gif)$/i.test(a.relative_path || ''))
+                          .map((art) => (
+                            <a
+                              key={`img-${art.artifact_id}`}
+                              href={art.download_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="ws-image-preview-card"
+                            >
+                              <img
+                                src={art.download_url}
+                                alt={art.relative_path.split('/').pop()}
+                                className="ws-image-preview"
+                              />
+                              <span className="muted-text">{art.relative_path.split('/').pop()}</span>
+                            </a>
+                          ))}
+                      </div>
                     ) : null}
                     {(deliverables.artifacts || []).length > 0 ? (
                       <div className="ws-deliverable-links">

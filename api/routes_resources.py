@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
+import io
+import mimetypes
+import os
 from pathlib import Path
 import re
+import tempfile
 from typing import Any, Callable
+import unicodedata
+import uuid
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
+from PIL import Image, UnidentifiedImageError
 
 from api.auth import execute_governed_action, get_read_service, map_domain_exception
 from api.schemas import (
@@ -45,6 +53,62 @@ _FORBIDDEN_SETTING_KEYS: frozenset[str] = frozenset(
     }
 )
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
+_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+_IMAGE_UPLOAD_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})
+_ALLOWED_UPLOAD_EXTS: frozenset[str] = _IMAGE_UPLOAD_EXTS | {
+    ".svg",
+    ".pdf",
+    ".docx",
+    ".xlsx",
+    ".pptx",
+    ".csv",
+    ".txt",
+    ".md",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".html",
+    ".xml",
+    ".log",
+    ".py",
+    ".js",
+    ".ts",
+    ".jsx",
+    ".tsx",
+    ".css",
+    ".sql",
+    ".sh",
+    ".ps1",
+}
+_FORBIDDEN_UPLOAD_NAMES: frozenset[str] = frozenset(
+    {".env", "credentials.json", "token.json", "id_rsa", "id_ed25519"}
+)
+_UPLOAD_ID_RE = re.compile(r"^upl_[a-f0-9]{14}$")
+_IMAGE_MIME_MAP: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+}
+
+
+def _sanitize_upload_filename(raw_name: str) -> tuple[str, str]:
+    """Return safe ASCII basename and lowercase extension for an uploaded file."""
+    leaf = Path((raw_name or "").replace("\\", "/")).name
+    if not leaf:
+        raise HTTPException(status_code=422, detail="Uploaded filename must not be empty.")
+    if leaf.lower() in _FORBIDDEN_UPLOAD_NAMES:
+        raise HTTPException(status_code=422, detail=f"Filename '{leaf}' is not permitted.")
+    ext = Path(leaf).suffix.lower()
+    if ext not in _ALLOWED_UPLOAD_EXTS:
+        raise HTTPException(status_code=422, detail=f"File extension '{ext or '(none)'}' is not allowed.")
+    stem = Path(leaf).stem
+    norm = unicodedata.normalize("NFD", stem.replace("đ", "d").replace("Đ", "D"))
+    ascii_stem = "".join(ch for ch in norm if unicodedata.category(ch) != "Mn")
+    safe_stem = re.sub(r"[^a-zA-Z0-9._-]+", "_", ascii_stem).strip("._")[:60] or "file"
+    return f"{safe_stem}{ext}", ext
 
 
 class EphemeralAwareCredentialResolver(CredentialResolver):
@@ -451,6 +515,116 @@ def create_resources_vault_router(
                 media_type=rendered.content_type,
                 headers={
                     "Content-Disposition": f'attachment; filename="{safe_name}"',
+                    "Cache-Control": "no-store",
+                },
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/uploads", status_code=201)
+    async def upload_chat_attachment(
+        request: Request,
+        file: UploadFile = File(...),
+    ) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.create", "uploads:create")
+            safe_name, ext = _sanitize_upload_filename(file.filename or "")
+            raw = await file.read(_MAX_UPLOAD_BYTES + 1)
+            if not raw:
+                raise HTTPException(status_code=422, detail="Uploaded file is empty.")
+            if len(raw) > _MAX_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="Uploaded file exceeds 20 MB limit.")
+
+            is_raster_img = ext in _IMAGE_UPLOAD_EXTS
+            width: int | None = None
+            height: int | None = None
+            if is_raster_img:
+                try:
+                    with Image.open(io.BytesIO(raw)) as img:
+                        img.verify()
+                    with Image.open(io.BytesIO(raw)) as img2:
+                        width, height = img2.size
+                except (UnidentifiedImageError, OSError, ValueError) as exc:
+                    raise HTTPException(status_code=422, detail="Invalid or corrupted image file.") from exc
+
+            upload_id = f"upl_{uuid.uuid4().hex[:14]}"
+            stored_name = f"{upload_id}_{safe_name}"
+            uploads_dir = (c.config.workspace_root / "workspace" / "uploads").resolve()
+            uploads_dir.mkdir(parents=True, exist_ok=True)
+            dest_path = (uploads_dir / stored_name).resolve()
+            if not dest_path.is_relative_to(uploads_dir):
+                raise HTTPException(status_code=422, detail="Invalid upload destination path.")
+
+            fd, tmp_name = tempfile.mkstemp(dir=uploads_dir, prefix=".tmp_upl_", suffix=ext)
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            try:
+                tmp_path.write_bytes(raw)
+                os.replace(tmp_path, dest_path)
+            except Exception:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+                raise
+
+            digest = hashlib.sha256(raw).hexdigest()
+            guessed_mime = (
+                _IMAGE_MIME_MAP.get(ext)
+                or CONTENT_TYPES_BY_EXT.get(ext)
+                or mimetypes.guess_type(safe_name)[0]
+                or "application/octet-stream"
+            )
+            return {
+                "upload_id": upload_id,
+                "filename": safe_name,
+                "relative_path": f"workspace/uploads/{stored_name}",
+                "content_type": guessed_mime,
+                "byte_size": len(raw),
+                "sha256": digest,
+                "is_image": is_raster_img,
+                "width": width,
+                "height": height,
+                "preview_url": f"/api/v1/uploads/{upload_id}",
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.get("/uploads/{upload_id}")
+    def get_uploaded_attachment(upload_id: str, request: Request) -> Response:
+        c, auth = _ctx(request)
+        if not _UPLOAD_ID_RE.fullmatch(upload_id):
+            raise HTTPException(status_code=422, detail="Invalid upload_id format.")
+        try:
+            get_read_service(c)._authorize_read(auth, "task.read", f"uploads:{upload_id}")
+            uploads_dir = (c.config.workspace_root / "workspace" / "uploads").resolve()
+            matches = sorted(uploads_dir.glob(f"{upload_id}_*")) if uploads_dir.is_dir() else []
+            if not matches:
+                raise HTTPException(status_code=404, detail=f"Upload '{upload_id}' not found.")
+            target = matches[0].resolve()
+            if not target.is_file() or not target.is_relative_to(uploads_dir):
+                raise HTTPException(status_code=404, detail=f"Upload '{upload_id}' not found.")
+
+            ext = target.suffix.lower()
+            orig_name = target.name[len(upload_id) + 1 :] or target.name
+            safe_disp = orig_name.replace('"', "")
+            is_raster = ext in _IMAGE_UPLOAD_EXTS
+            disposition = f'inline; filename="{safe_disp}"' if is_raster else f'attachment; filename="{safe_disp}"'
+            media_type = (
+                _IMAGE_MIME_MAP.get(ext)
+                or CONTENT_TYPES_BY_EXT.get(ext)
+                or mimetypes.guess_type(orig_name)[0]
+                or "application/octet-stream"
+            )
+            return Response(
+                content=target.read_bytes(),
+                media_type=media_type,
+                headers={
+                    "Content-Disposition": disposition,
+                    "X-Content-Type-Options": "nosniff",
                     "Cache-Control": "no-store",
                 },
             )

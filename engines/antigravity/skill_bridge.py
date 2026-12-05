@@ -6,6 +6,7 @@ from functools import lru_cache
 import json
 import logging
 from pathlib import Path
+import re
 import shutil
 from typing import Any, Sequence
 
@@ -87,6 +88,66 @@ def _default_host_skill_roots() -> list[Path]:
     ]
 
 
+def _default_plugin_skill_roots() -> list[Path]:
+    roots: list[Path] = []
+    repo_skills = _PACKAGE_DIR.parents[1] / ".agents" / "skills"
+    if repo_skills.is_dir():
+        roots.append(repo_skills)
+    plugins_dir = Path.home() / ".gemini" / "config" / "plugins"
+    if plugins_dir.is_dir():
+        for plugin_dir in sorted(plugins_dir.iterdir()):
+            cand = plugin_dir / "skills"
+            if cand.is_dir():
+                roots.append(cand)
+    return roots
+
+
+_SAFE_SKILL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$")
+_SLASH_SKILL_RE = re.compile(r"(?:^|[\s(\[,])/([a-zA-Z0-9][a-zA-Z0-9_-]{1,63})(?=$|[\s.,;:!?)\]])")
+
+
+def extract_slash_skill_names(text: str) -> list[str]:
+    """Extract safe ``/skill-name`` tokens from prompt text without matching URLs or file paths."""
+    found: list[str] = []
+    for match in _SLASH_SKILL_RE.finditer(text or ""):
+        name = match.group(1).strip()
+        if _SAFE_SKILL_NAME_RE.fullmatch(name) and name not in found:
+            found.append(name)
+    return found
+
+
+def _read_skill_summary(skill_md: Path, fallback_name: str) -> tuple[str, str]:
+    """Read skill name and short description from optional YAML frontmatter or first text line."""
+    try:
+        raw = skill_md.read_bytes()[:4096].decode("utf-8", errors="replace")
+    except OSError:
+        return fallback_name, ""
+    lines = raw.splitlines()
+    name = fallback_name
+    desc = ""
+    if lines and lines[0].strip() == "---":
+        for idx in range(1, len(lines)):
+            ln = lines[idx].strip()
+            if ln == "---":
+                break
+            lower = ln.lower()
+            if lower.startswith("name:"):
+                val = ln.split(":", 1)[1].strip().strip("\"'")
+                if val:
+                    name = val[:80]
+            elif lower.startswith("description:"):
+                val = ln.split(":", 1)[1].strip().strip("\"'")
+                if val:
+                    desc = " ".join(val.split())[:220]
+    if not desc:
+        for ln in lines:
+            cleaned = ln.strip().lstrip("#").strip()
+            if cleaned and cleaned != "---":
+                desc = " ".join(cleaned.split())[:220]
+                break
+    return name, desc
+
+
 class AntigravitySkillBridge:
     """Projects role-matched Antigravity host skills into isolated slots with MCP deny governance."""
 
@@ -96,12 +157,58 @@ class AntigravitySkillBridge:
         host_skill_roots: Sequence[Path] | None = None,
         profiles: dict[str, Any] | None = None,
     ) -> None:
-        self._skill_roots = (
-            [Path(r) for r in host_skill_roots]
-            if host_skill_roots is not None
-            else _default_host_skill_roots()
-        )
+        if host_skill_roots is not None:
+            raw_roots = [Path(r) for r in host_skill_roots]
+        else:
+            raw_roots = [*_default_host_skill_roots(), *_default_plugin_skill_roots()]
+        deduped: list[Path] = []
+        seen_resolved: set[Path] = set()
+        for root in raw_roots:
+            resolved = root.expanduser()
+            if resolved not in seen_resolved:
+                seen_resolved.add(resolved)
+                deduped.append(resolved)
+        self._skill_roots = deduped
         self._profiles = profiles if profiles is not None else _load_profiles()
+
+    def list_available_skills(self, query: str = "", *, limit: int = 120) -> list[dict[str, str]]:
+        """Discover installed skills across workspace/host roots sorted deterministically by ``id``."""
+        repo_skills_root = (_PACKAGE_DIR.parents[1] / ".agents" / "skills").resolve()
+        catalog: dict[str, dict[str, str]] = {}
+        for root in self._skill_roots:
+            if not root.is_dir():
+                continue
+            try:
+                source_kind = "workspace" if root.resolve() == repo_skills_root else "host"
+                entries = sorted(root.iterdir(), key=lambda p: p.name.lower())
+            except OSError:
+                continue
+            for entry in entries:
+                skill_id = entry.name
+                if skill_id in catalog or not _SAFE_SKILL_NAME_RE.fullmatch(skill_id):
+                    continue
+                skill_md = entry / "SKILL.md"
+                if not entry.is_dir() or not skill_md.is_file():
+                    continue
+                display_name, desc = _read_skill_summary(skill_md, skill_id)
+                catalog[skill_id] = {
+                    "id": skill_id,
+                    "name": display_name,
+                    "description": desc,
+                    "source": source_kind,
+                }
+
+        q_lower = " ".join((query or "").lower().split())
+        items = sorted(catalog.values(), key=lambda item: item["id"].lower())
+        if q_lower:
+            items = [
+                it
+                for it in items
+                if q_lower in it["id"].lower()
+                or q_lower in it["name"].lower()
+                or q_lower in it["description"].lower()
+            ]
+        return items[: max(1, limit)]
 
     def _find_skill_dir(self, skill_name: str) -> Path | None:
         for root in self._skill_roots:
@@ -116,6 +223,7 @@ class AntigravitySkillBridge:
         agent_id: str,
         department: str | None = None,
         approved_mcps: Sequence[str] = (),
+        extra_skills: Sequence[str] = (),
     ) -> RoleSkillBinding:
         """Resolve role-scoped safe skills and sensitive MCP deny rules for an agent."""
         dept = (department or "").strip().lower()
@@ -126,6 +234,10 @@ class AntigravitySkillBridge:
         dept_map = self._profiles.get("departments", {})
         profile = dept_map.get(dept, {})
         safe_skills = list(profile.get("safe_skills", []))
+        for raw_sk in extra_skills:
+            cleaned = str(raw_sk).strip()
+            if _SAFE_SKILL_NAME_RE.fullmatch(cleaned) and cleaned not in safe_skills:
+                safe_skills.append(cleaned)
         resolved_dirs: dict[str, Path] = {}
         for name in safe_skills:
             found = self._find_skill_dir(name)
@@ -155,6 +267,7 @@ class AntigravitySkillBridge:
         department: str | None = None,
         approved_mcps: Sequence[str] = (),
         extra_deny_rules: Sequence[str] = (),
+        extra_skills: Sequence[str] = (),
     ) -> PreparedSlotContext:
         """Prepare ``slot_dir/.agents/skills/`` for a role without touching host ``.gemini/`` or ``.git/``."""
         target_slot = Path(slot_dir)
@@ -166,6 +279,7 @@ class AntigravitySkillBridge:
             agent_id=agent_id,
             department=department,
             approved_mcps=approved_mcps,
+            extra_skills=extra_skills,
         )
 
         projected: list[str] = []
@@ -218,6 +332,7 @@ __all__ = [
     "RoleSkillBinding",
     "SENSITIVE_MCP_DENY_RULES",
     "SENSITIVE_MCP_SERVERS",
+    "extract_slash_skill_names",
     "load_r1_specialist_manifests",
     "mcp_deny_rule",
 ]

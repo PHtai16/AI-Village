@@ -99,6 +99,32 @@ export const apiClient = {
   getMeetingDetail: (id) => requestJson(`/api/v1/meetings/${encodeURIComponent(id)}`),
   getScheduler: () => requestJson('/api/v1/scheduler'),
   listSkills: () => requestJson('/api/v1/skills'),
+  listSkillCatalog: (q = '') =>
+    requestJson(`/api/v1/skills/catalog${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  uploadFile: async (file) => {
+    const form = new FormData();
+    form.append('file', file);
+    let response;
+    try {
+      response = await fetch('/api/v1/uploads', {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        body: form,
+      });
+    } catch (err) {
+      throw new ApiError(0, 'NETWORK_OFFLINE', err?.message || 'Không thể tải tệp lên server.');
+    }
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      const detail = body && typeof body === 'object' ? body.detail || body : null;
+      const msg =
+        (detail && typeof detail === 'object' && detail.message) ||
+        (typeof detail === 'string' && detail) ||
+        `Tải tệp thất bại (${response.status}).`;
+      throw new ApiError(response.status, `HTTP_${response.status}`, msg, detail);
+    }
+    return body;
+  },
   getSystemResources: (filters = {}) => {
     const params = new URLSearchParams();
     Object.entries(filters).forEach(([k, v]) => {

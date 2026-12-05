@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { RichPromptComposer } from '../components/RichPromptComposer.jsx';
 import { StatusBadge } from '../components/StateBanner.jsx';
 import { apiClient } from '../lib/apiClient.js';
 import { navigateTo } from '../lib/routes.js';
@@ -40,6 +41,8 @@ export function FloatingHud({
   refreshAll,
 }) {
   const [prompt, setPrompt] = useState('');
+  const [selectedSkills, setSelectedSkills] = useState([]);
+  const [uploadedFiles, setUploadedFiles] = useState([]);
   const [orchestrationMode, setOrchestrationMode] = useState('auto');
   const [submitting, setSubmitting] = useState(false);
   const [submitNotice, setSubmitNotice] = useState('');
@@ -50,7 +53,6 @@ export function FloatingHud({
   const [cardHidden, setCardHidden] = useState(false);
   const [cardCollapsed, setCardCollapsed] = useState(false);
   const prevStatusRef = useRef('');
-  const promptRef = useRef(null);
 
   const activeTask =
     tasks.find((t) => ['RUNNING', 'ASSIGNED', 'QUEUED', 'WAITING_APPROVAL'].includes(t.status)) ||
@@ -67,13 +69,6 @@ export function FloatingHud({
     const timer = setTimeout(() => setToastMessage(''), 4800);
     return () => clearTimeout(timer);
   }, [toastMessage]);
-
-  useEffect(() => {
-    const el = promptRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }, [prompt]);
 
   useEffect(() => {
     if (!focusTask) {
@@ -124,8 +119,12 @@ export function FloatingHud({
         execute_mode: 'background',
         auto_plan: true,
         orchestration_mode: orchestrationMode,
+        skills: selectedSkills,
+        input_references: uploadedFiles.map((f) => f.relative_path),
       });
       setPrompt('');
+      setSelectedSkills([]);
+      setUploadedFiles([]);
       if (res?.task_id) {
         setTrackedTaskId(res.task_id);
         setCardHidden(false);
@@ -308,6 +307,24 @@ export function FloatingHud({
 
             {!cardCollapsed && (deliverables?.artifacts?.length || deliverables?.meeting_decision_summary) ? (
               <div className="v25-live-strip-actions">
+                {deliverables?.artifacts
+                  ?.filter((art) => /\.(png|jpe?g|webp|gif)$/i.test(art.relative_path || ''))
+                  .slice(0, 3)
+                  .map((art) => (
+                    <a
+                      key={`thumb-${art.artifact_id}`}
+                      href={art.download_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={art.relative_path}
+                    >
+                      <img
+                        src={art.download_url}
+                        alt={art.relative_path.split('/').pop()}
+                        className="rpc-thumb"
+                      />
+                    </a>
+                  ))}
                 {deliverables?.meeting_decision_summary ? (
                   <span className="v25-note-chip" title={deliverables.meeting_decision_summary}>
                     Họp chốt: {deliverables.meeting_decision_summary.slice(0, 64)}
@@ -351,35 +368,40 @@ export function FloatingHud({
         ) : null}
 
         <div className="v25-glass v25-prompt-dock">
-          <form className="v25-prompt-form" onSubmit={handleQuickSubmit}>
-            <textarea
-              ref={promptRef}
+          <form onSubmit={handleQuickSubmit}>
+            <RichPromptComposer
+              compact
               rows={1}
-              aria-label="Giao việc nhanh cho AI Village"
-              className="v25-prompt-input"
+              maxHeight={180}
+              submitOnEnter
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.nativeEvent?.keyCode !== 229) {
-                  e.preventDefault();
-                  handleQuickSubmit(e);
-                }
-              }}
-              placeholder="Hỏi nhanh hoặc giao việc cho AI Village... (Shift+Enter xuống dòng, Enter để gửi)"
+              onChange={setPrompt}
+              selectedSkills={selectedSkills}
+              onSkillsChange={setSelectedSkills}
+              attachments={uploadedFiles}
+              onAttachmentsChange={setUploadedFiles}
+              onSubmit={handleQuickSubmit}
+              disabled={submitting}
+              ariaLabel="Giao việc nhanh cho AI Village"
+              placeholder="Hỏi nhanh hoặc giao việc... (gõ / chọn Skill, Ctrl+V dán ảnh, Shift+Enter xuống dòng)"
+              rightControls={
+                <>
+                  <select
+                    aria-label="Chế độ thực thi nhanh"
+                    className="v25-select-compact"
+                    value={orchestrationMode}
+                    onChange={(e) => setOrchestrationMode(e.target.value)}
+                  >
+                    <option value="auto">⚡ Tự động</option>
+                    <option value="fast">💬 Hỏi nhanh</option>
+                    <option value="team">🏢 Họp nhóm</option>
+                  </select>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={submitting || !prompt.trim()}>
+                    {submitting ? 'Đang gửi...' : 'Giao việc'}
+                  </button>
+                </>
+              }
             />
-            <select
-              aria-label="Chế độ thực thi nhanh"
-              className="v25-select-compact"
-              value={orchestrationMode}
-              onChange={(e) => setOrchestrationMode(e.target.value)}
-            >
-              <option value="auto">⚡ Tự động</option>
-              <option value="fast">💬 Hỏi nhanh</option>
-              <option value="team">🏢 Họp nhóm</option>
-            </select>
-            <button type="submit" className="btn btn-primary btn-sm" disabled={submitting || !prompt.trim()}>
-              {submitting ? 'Đang gửi...' : 'Giao việc'}
-            </button>
           </form>
 
           <div className="v25-preset-row">

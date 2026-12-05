@@ -47,6 +47,7 @@ class SubmitTaskHttpRequest(BaseModel):
     priority: TaskPriority = "NORMAL"
     acceptance_criteria: list[str] = Field(default_factory=list, max_length=50)
     input_references: list[str] = Field(default_factory=list, max_length=64)
+    skills: list[str] = Field(default_factory=list, max_length=12)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
     execute_mode: Literal["queue", "sync", "background"] = "background"
     auto_plan: bool = True
@@ -71,6 +72,7 @@ class ChatMessageHttpRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     priority: TaskPriority = "NORMAL"
     input_references: list[str] = Field(default_factory=list, max_length=64)
+    skills: list[str] = Field(default_factory=list, max_length=12)
     execute_mode: Literal["queue", "sync", "background"] = "background"
     auto_plan: bool = True
     orchestration_mode: Literal["auto", "fast", "team"] = "auto"

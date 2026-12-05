@@ -3,6 +3,7 @@ import { apiClient } from '../lib/apiClient.js';
 import { useMissionControl } from '../lib/missionControlStore.jsx';
 import { navigateTo } from '../lib/routes.js';
 import { getStatusExplanation, isTerminalTaskStatus } from '../lib/statusLabels.js';
+import { RichPromptComposer } from '../components/RichPromptComposer.jsx';
 import { EmptyState, ErrorState, LoadingState, StatusBadge, formatDateTime } from '../components/StateBanner.jsx';
 
 export function MasterChatView({ routeParams }) {
@@ -21,6 +22,8 @@ export function MasterChatView({ routeParams }) {
   const [projectId, setProjectId] = useState('');
   const [attachmentRef, setAttachmentRef] = useState('');
   const [attachments, setAttachments] = useState([]);
+  const [uploadedFiles, setUploadedFiles] = useState([]);
+  const [selectedSkills, setSelectedSkills] = useState([]);
   const [executeMode, setExecuteMode] = useState('background');
   const [sending, setSending] = useState(false);
   const [interruptReason, setInterruptReason] = useState('Người vận hành yêu cầu can thiệp');
@@ -97,17 +100,24 @@ export function MasterChatView({ routeParams }) {
     setError(null);
     setStatusMessage(null);
     try {
+      const mergedInputs = [
+        ...attachments,
+        ...uploadedFiles.map((f) => f.relative_path).filter((p) => !attachments.includes(p)),
+      ];
       const res = await apiClient.sendChatMessage({
         message: message.trim(),
         title: title.trim() || null,
         conversation_id: selectedConvId || null,
         project_id: projectId || null,
-        input_references: attachments,
+        input_references: mergedInputs,
+        skills: selectedSkills,
         execute_mode: executeMode,
       });
       setMessage('');
       setTitle('');
       setAttachments([]);
+      setUploadedFiles([]);
+      setSelectedSkills([]);
       if (res.conversation_id) setSelectedConvId(res.conversation_id);
       if (res.task_id) {
         loadSeqRef.current += 1;
@@ -259,20 +269,24 @@ export function MasterChatView({ routeParams }) {
                 onChange={(e) => setTitle(e.target.value)}
               />
             </label>
-            <label>
+            <label htmlFor="master-chat-prompt">
               Nội dung yêu cầu
-              <textarea
+              <RichPromptComposer
+                id="master-chat-prompt"
                 rows={4}
                 required
+                maxHeight={240}
+                submitOnCtrlEnter
+                disabled={sending}
+                ariaLabel="Nội dung yêu cầu"
                 placeholder="Mô tả rõ mục tiêu, tệp đầu vào hoặc tiêu chí nghiệm thu..."
                 value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && message.trim() && !sending) {
-                    e.preventDefault();
-                    e.currentTarget.form?.requestSubmit();
-                  }
-                }}
+                onChange={setMessage}
+                selectedSkills={selectedSkills}
+                onSkillsChange={setSelectedSkills}
+                attachments={uploadedFiles}
+                onAttachmentsChange={setUploadedFiles}
+                onSubmit={handleSend}
               />
               <span className="muted-text" style={{ fontWeight: 400 }}>
                 Nhấn Ctrl+Enter để gửi nhanh cho Master.

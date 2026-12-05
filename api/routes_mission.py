@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import logging
+from pathlib import Path
 import re
+import shutil
 from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -148,27 +150,123 @@ def create_mission_router(
         except Exception as exc:
             raise map_domain_exception(exc) from exc
 
-    def _run_submit_and_maybe_bg(c: Any, auth: Any, cmd: SubmitTaskCommand, execute_mode: str) -> dict[str, Any]:
-        if execute_mode == "sync":
-            sync_cmd = cmd.model_copy(update={"execute_immediately": True})
+    _UPLOAD_REF_RE = re.compile(r"^workspace/uploads/(upl_[a-f0-9]{14}_([A-Za-z0-9._-]+))$")
+    _SAFE_SKILL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$")
+
+    def _enrich_prompt_with_skills(prompt: str, skills: list[str]) -> str:
+        from engines.antigravity.skill_bridge import extract_slash_skill_names
+
+        merged: list[str] = []
+        for sk in [*skills, *extract_slash_skill_names(prompt)]:
+            cleaned = str(sk).strip()
+            if _SAFE_SKILL_RE.fullmatch(cleaned) and cleaned not in merged:
+                merged.append(cleaned)
+        if not merged:
+            return prompt
+        tags = ", ".join(f"/{s}" for s in merged[:12])
+        suffix = f"\n\n[Kỹ năng được gọi: {tags} — ưu tiên áp dụng SKILL.md trong .agents/skills/]"
+        if suffix in prompt or len(prompt) + len(suffix) > 16000:
+            return prompt[:16000]
+        return f"{prompt}{suffix}"
+
+    def _stage_uploaded_inputs(
+        workspace_root: Path,
+        task_id: str,
+        input_references: list[str],
+    ) -> tuple[list[str], str]:
+        uploads_dir = (workspace_root / "workspace" / "uploads").resolve()
+        inputs_dir = (workspace_root / "workspace" / task_id / "inputs").resolve()
+        remapped: list[str] = []
+        staged_lines: list[str] = []
+        used_names: set[str] = set()
+        for raw_ref in input_references:
+            norm = raw_ref.strip().replace("\\", "/")
+            match = _UPLOAD_REF_RE.fullmatch(norm)
+            if not match:
+                if norm and norm not in remapped:
+                    remapped.append(norm)
+                continue
+            stored_name, orig_name = match.group(1), match.group(2)
+            src = (uploads_dir / stored_name).resolve()
+            if not src.is_file() or not src.is_relative_to(uploads_dir):
+                continue
+            inputs_dir.mkdir(parents=True, exist_ok=True)
+            dest_name = orig_name
+            stem = Path(orig_name).stem
+            ext = Path(orig_name).suffix
+            counter = 2
+            while dest_name.lower() in used_names:
+                dest_name = f"{stem}_{counter}{ext}"
+                counter += 1
+            used_names.add(dest_name.lower())
+            dest = (inputs_dir / dest_name).resolve()
+            if not dest.is_relative_to(inputs_dir):
+                continue
+            shutil.copy2(src, dest)
+            rel_out = f"workspace/{task_id}/inputs/{dest_name}"
+            remapped.append(rel_out)
+            staged_lines.append(f"- {dest_name} (relative: {rel_out}, disk: {dest})")
+        footer = ("\n\n[Tệp / Ảnh đính kèm]\n" + "\n".join(staged_lines)) if staged_lines else ""
+        return remapped, footer
+
+    def _run_submit_and_maybe_bg(
+        c: Any,
+        auth: Any,
+        cmd: SubmitTaskCommand,
+        execute_mode: str,
+        requested_skills: list[str] | None = None,
+    ) -> dict[str, Any]:
+        skills_list = list(requested_skills or [])
+        enriched_prompt = _enrich_prompt_with_skills(cmd.prompt, skills_list)
+        has_uploads = any(_UPLOAD_REF_RE.fullmatch(r.strip().replace("\\", "/")) for r in cmd.input_references)
+
+        if execute_mode == "sync" and not has_uploads:
+            sync_cmd = cmd.model_copy(update={"prompt": enriched_prompt, "execute_immediately": True})
             return get_command_service(c).submit_task(sync_cmd).model_dump(mode="json")
 
-        queued_res = get_command_service(c).submit_task(cmd.model_copy(update={"execute_immediately": False}))
-        if execute_mode == "background":
+        queued_cmd = cmd.model_copy(
+            update={
+                "prompt": enriched_prompt,
+                "input_references": [
+                    r for r in cmd.input_references if not _UPLOAD_REF_RE.fullmatch(r.strip().replace("\\", "/"))
+                ]
+                if has_uploads
+                else list(cmd.input_references),
+                "execute_immediately": False,
+            }
+        )
+        queued_res = get_command_service(c).submit_task(queued_cmd)
+        staged_refs, attach_footer = _stage_uploaded_inputs(
+            c.config.workspace_root,
+            queued_res.task_id,
+            list(cmd.input_references),
+        )
+        final_prompt = (
+            f"{enriched_prompt}{attach_footer}"
+            if attach_footer and len(enriched_prompt) + len(attach_footer) <= 16000
+            else enriched_prompt[:16000]
+        )
+
+        if execute_mode in {"background", "sync"}:
             req = PipelineExecutionRequest(
                 task_id=queued_res.task_id,
-                prompt=cmd.prompt,
+                prompt=final_prompt,
                 title=cmd.title,
                 conversation_id=queued_res.conversation_id,
                 project_id=cmd.project_id,
                 priority=cmd.priority,
                 acceptance_criteria=cmd.acceptance_criteria,
-                input_references=cmd.input_references,
+                input_references=staged_refs,
                 auto_plan=cmd.auto_plan,
                 orchestration_mode=cmd.orchestration_mode,
                 auth_context=auth,
                 timestamp=datetime.now(timezone.utc),
             )
+            if execute_mode == "sync":
+                res = c.coordinator.execute_pipeline(req)
+                return queued_res.model_copy(
+                    update={"status": res.task_status, "run_id": res.run_id}
+                ).model_dump(mode="json")
             if background_submitter is not None:
                 background_submitter(lambda: c.coordinator.execute_pipeline(req))
             else:
@@ -191,7 +289,7 @@ def create_mission_router(
                 auth_context=auth,
                 timestamp=datetime.now(timezone.utc),
             )
-            return _run_submit_and_maybe_bg(c, auth, cmd, body.execute_mode)
+            return _run_submit_and_maybe_bg(c, auth, cmd, body.execute_mode, requested_skills=body.skills)
         except Exception as exc:
             raise map_domain_exception(exc) from exc
 
@@ -240,7 +338,7 @@ def create_mission_router(
                 auth_context=auth,
                 timestamp=datetime.now(timezone.utc),
             )
-            return _run_submit_and_maybe_bg(c, auth, cmd, body.execute_mode)
+            return _run_submit_and_maybe_bg(c, auth, cmd, body.execute_mode, requested_skills=body.skills)
         except Exception as exc:
             raise map_domain_exception(exc) from exc
 
@@ -611,6 +709,40 @@ def create_mission_router(
         c, auth = _ctx(request)
         try:
             return [s.model_dump(mode="json") for s in get_read_service(c).list_skills(auth)]
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.get("/skills/catalog")
+    def list_skill_catalog(
+        request: Request,
+        q: str | None = Query(default=None),
+    ) -> list[dict[str, Any]]:
+        c, auth = _ctx(request)
+        try:
+            from engines.antigravity.skill_bridge import AntigravitySkillBridge
+
+            db_skills = get_read_service(c).list_skills(auth)
+            merged: dict[str, dict[str, Any]] = {}
+            q_lower = " ".join((q or "").lower().split())
+            for item in db_skills:
+                row = item.model_dump(mode="json")
+                sid = str(row.get("name") or row.get("skill_id") or "").strip()
+                if not sid:
+                    continue
+                desc = str(row.get("summary") or row.get("description") or "")[:220]
+                if q_lower and q_lower not in sid.lower() and q_lower not in desc.lower():
+                    continue
+                merged[sid] = {
+                    "id": sid,
+                    "name": sid,
+                    "description": desc,
+                    "source": "library",
+                }
+            for host_sk in AntigravitySkillBridge().list_available_skills(q or ""):
+                sid = host_sk["id"]
+                if sid not in merged:
+                    merged[sid] = host_sk
+            return sorted(merged.values(), key=lambda x: x["id"].lower())
         except Exception as exc:
             raise map_domain_exception(exc) from exc
 
