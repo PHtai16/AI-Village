@@ -73,5 +73,5 @@ permissions:
     - "trash.purge"
 
 limits:
-  timeout_seconds: 180
+  timeout_seconds: 600
   max_retries: 1

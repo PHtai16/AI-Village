@@ -275,7 +275,7 @@ class EngineRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=32000)
     context: str | None = None
     workspace_path: str | None = None
-    timeout_seconds: int = Field(default=60, ge=1, le=600)
+    timeout_seconds: int = Field(default=60, ge=1, le=3600)
     capabilities_required: list[CapabilityName] = Field(
         default_factory=lambda: ["text_generation"]
     )

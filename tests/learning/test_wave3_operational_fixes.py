@@ -655,34 +655,41 @@ def test_recommend_next_capabilities_prioritizes_missing_and_in_progress_over_ve
 # ---------------------------------------------------------------------------
 
 
-def test_role_and_specialist_manifests_raise_timeout_to_240_preserving_zero_tools() -> None:
-    """All 9 role YAMLs and 13 R1 specialists declare timeout_seconds=240 while keeping tools.allowed=[]."""
+def test_role_and_specialist_manifests_raise_timeout_to_600_preserving_zero_tools() -> None:
+    """Master, all 9 role YAMLs, and 13 R1 specialists declare timeout_seconds=600 while keeping tools.allowed=[]."""
     import json
     from core.agents.loader import load_agent_manifest_file
+
+    master_manifest = load_agent_manifest_file(
+        REPO_ROOT / "agents" / "master" / "agent.yaml",
+        allowed_root=REPO_ROOT / "agents",
+    )
+    assert master_manifest.limits.timeout_seconds == 600
+    assert master_manifest.tools.allowed == []
 
     role_paths = sorted((REPO_ROOT / "agents" / "roles").glob("*/agent.yaml"))
     assert len(role_paths) == 9
     for path in role_paths:
         manifest = load_agent_manifest_file(path, allowed_root=REPO_ROOT / "agents")
-        assert manifest.limits.timeout_seconds == 240, f"{path} expected 240s"
+        assert manifest.limits.timeout_seconds == 600, f"{path} expected 600s"
         assert manifest.tools.allowed == [], f"{path} mutated tools.allowed unexpectedly"
 
     roster_path = REPO_ROOT / "engines" / "antigravity" / "specialist_roster_r1.json"
     raw_specialists = json.loads(roster_path.read_text(encoding="utf-8"))
     assert len(raw_specialists) == 13
     for spec in raw_specialists:
-        assert spec["limits"]["timeout_seconds"] == 240
+        assert spec["limits"]["timeout_seconds"] == 600
         assert spec["tools"]["allowed"] == []
 
 
-def test_execute_campaign_task_and_api_default_honor_240s_timeout_ceiling(app_bundle: Any) -> None:
-    """Campaign API defaults to 240s and coordinator honors 240s while clamping above manifest cap."""
+def test_execute_campaign_task_and_api_default_honor_600s_timeout_ceiling(app_bundle: Any) -> None:
+    """Campaign API defaults to 600s and coordinator honors 600s while clamping above manifest cap."""
     from api.routes_learning import execute_campaign_task_via_coordinator
     from core.learning.models import CampaignLimits, LearningCampaignRecord, LearningCampaignTaskRecord
     from core.runtime.coordinator import PipelineExecutionResult
 
     container, client = app_bundle
-    # 1. Default POST /learning/campaigns uses 240s step_timeout_seconds
+    # 1. Default POST /learning/campaigns uses 600s step_timeout_seconds
     created = client.post(
         "/api/v1/learning/campaigns",
         json={
@@ -692,25 +699,25 @@ def test_execute_campaign_task_and_api_default_honor_240s_timeout_ceiling(app_bu
         },
     )
     assert created.status_code == 201, created.text
-    assert created.json()["campaign"]["limits"]["step_timeout_seconds"] == 240.0
+    assert created.json()["campaign"]["limits"]["step_timeout_seconds"] == 600.0
 
-    # 2. Campaign executor passes 240s through and clamps 500s down to manifest 240s
+    # 2. Campaign executor passes 600s through and clamps 1200s down to manifest 600s
     seen_timeouts: list[float] = []
 
     class _SpyCoord:
         def execute_pipeline(self, req: Any) -> PipelineExecutionResult:
             seen_timeouts.append(float(req.timeout_seconds))
             return PipelineExecutionResult(
-                task_id="task_spy_240",
-                run_id="run_spy_240",
-                correlation_id="corr-spy-240",
+                task_id="task_spy_600",
+                run_id="run_spy_600",
+                correlation_id="corr-spy-600",
                 task_status="COMPLETED",
                 qa_status="VERIFIED_PASS",
                 artifact_ids=[],
             )
 
     container.coordinator = _SpyCoord()
-    for requested_s in (240.0, 500.0):
+    for requested_s in (600.0, 1200.0):
         camp = LearningCampaignRecord(
             campaign_id=f"cmp_spy_{int(requested_s)}",
             title="Spy Campaign",
@@ -730,4 +737,221 @@ def test_execute_campaign_task_and_api_default_honor_240s_timeout_ceiling(app_bu
         )
         execute_campaign_task_via_coordinator(container, camp, t_item, _op_auth())
 
-    assert seen_timeouts == [240.0, 240.0]
+    assert seen_timeouts == [600.0, 600.0]
+
+
+def test_timeout_schema_ceiling_3600_and_coordinator_honors_manifest_limit(tmp_path: Path) -> None:
+    """Schemas accept up to 3600s and coordinator honors a 900s manifest limit without clamping to 120s/600s."""
+    from pydantic import ValidationError
+    from core.agents.loader import load_agent_manifest_file
+    from core.learning.models import CampaignLimits
+    from core.runtime.pipeline import PipelineExecutionRequest, PipelineStepInput
+    from engines.antigravity.models import AntigravityStreamRequest
+    from engines.contract import EngineTelemetry
+
+    auth = _op_auth()
+    assert PipelineExecutionRequest(prompt="Check default timeout", auth_context=auth).timeout_seconds == 600.0
+    assert PipelineExecutionRequest(prompt="Max timeout", timeout_seconds=3600.0, auth_context=auth).timeout_seconds == 3600.0
+    assert EngineRequest(prompt="Max engine timeout", timeout_seconds=3600).timeout_seconds == 3600
+    assert AntigravityStreamRequest(prompt="Max stream timeout", workspace_path=str(tmp_path), timeout_seconds=3600).timeout_seconds == 3600
+    assert CampaignLimits(step_timeout_seconds=3600.0).step_timeout_seconds == 3600.0
+
+    with pytest.raises(ValidationError):
+        PipelineExecutionRequest(prompt="Too high", timeout_seconds=3601.0, auth_context=auth)
+    with pytest.raises(ValidationError):
+        EngineRequest(prompt="Too high", timeout_seconds=3601)
+    with pytest.raises(ValidationError):
+        AntigravityStreamRequest(prompt="Too high", workspace_path=str(tmp_path), timeout_seconds=3601)
+    with pytest.raises(ValidationError):
+        CampaignLimits(step_timeout_seconds=3601.0)
+
+    class _CaptureStub(_MinimalAntigravityStub):
+        def __init__(self) -> None:
+            self.calls: list[EngineRequest] = []
+
+        def execute(self, request: EngineRequest, *, connection: EngineConnectionRef | None = None, on_event: Any = None) -> EngineResult:
+            self.calls.append(request)
+            now = datetime.now(timezone.utc)
+            if request.workspace_path:
+                ws = Path(request.workspace_path)
+                ws.mkdir(parents=True, exist_ok=True)
+                (ws / "out.md").write_text("# Deliverable\n\nVerified 900s limit.\n", encoding="utf-8")
+            return EngineResult(
+                request_id=request.request_id,
+                provider_id="antigravity",
+                adapter_id="antigravity_cli",
+                connection_id=connection.connection_id if connection else "default_antigravity",
+                platform_kind="agent_execution_platform",
+                status="SUCCEEDED",
+                response_text="Completed with 900s manifest budget.",
+                started_at=now,
+                finished_at=now,
+                duration_ms=5,
+                telemetry=EngineTelemetry(
+                    duration_ms=5,
+                    telemetry_status="UNAVAILABLE_FROM_PROVIDER",
+                    telemetry_source="unavailable",
+                ),
+            )
+
+    stub = _CaptureStub()
+    reg = EngineRegistry()
+    reg.register_adapter(stub, set_default_for_provider=True)
+    container = build_application_container(_cfg(tmp_path, "manifest_900"), overrides=ApplicationOverrides(engine_registry=reg))
+    try:
+        base_manifest = load_agent_manifest_file(
+            REPO_ROOT / "agents" / "roles" / "it_artifact_worker" / "agent.yaml",
+            allowed_root=REPO_ROOT / "agents",
+        )
+        long_manifest = base_manifest.model_copy(
+            update={
+                "id": "it.long_specialist",
+                "capabilities": base_manifest.capabilities.model_copy(update={"skills": ["long_running_deep_audit"]}),
+                "limits": base_manifest.limits.model_copy(update={"timeout_seconds": 900}),
+            }
+        )
+        container.agent_registry.register_agent(
+            long_manifest,
+            auth_context=auth,
+            timestamp=_utc(10, 0),
+            initial_status="ACTIVE",
+        )
+        res = container.coordinator.execute_pipeline(
+            PipelineExecutionRequest(
+                prompt="Run 900s step without explicit timeout override",
+                title="Manifest 900s Precedence",
+                steps=[
+                    PipelineStepInput(
+                        step_id="step_900",
+                        title="Long 900s step",
+                        description="Produce workspace/{task_id}/outputs/out.md cleanly.",
+                        required_capabilities=["long_running_deep_audit"],
+                        expected_outputs=["workspace/{task_id}/outputs/out.md"],
+                        allowed_write_paths=["workspace/{task_id}/outputs/out.md"],
+                        acceptance_criteria=["Output exists cleanly."],
+                        proposed_agent_ids=["it.long_specialist"],
+                    )
+                ],
+                required_outputs=["workspace/{task_id}/outputs/out.md"],
+                acceptance_criteria=["Output exists cleanly."],
+                auto_plan=False,
+                orchestration_mode="fast",
+                auth_context=auth,
+            )
+        )
+        assert res.task_status == "COMPLETED"
+        assert len(stub.calls) == 1
+        assert stub.calls[0].timeout_seconds == 900
+    finally:
+        shutdown_application(container)
+
+
+def test_coordinator_persists_completed_checklist_item_on_partial_wave_failure(tmp_path: Path) -> None:
+    """Step 1 checklist progress and artifact evidence persist even when step 2 fails or times out."""
+    from core.runtime.pipeline import PipelineExecutionRequest, PipelineStepInput
+    from engines.contract import EngineError, EngineTelemetry
+
+    class _PartialFailStub(_MinimalAntigravityStub):
+        def __init__(self) -> None:
+            self.call_count = 0
+
+        def execute(self, request: EngineRequest, *, connection: EngineConnectionRef | None = None, on_event: Any = None) -> EngineResult:
+            self.call_count += 1
+            now = datetime.now(timezone.utc)
+            if "step_01" in request.prompt or "Step 1" in request.prompt:
+                if request.workspace_path:
+                    ws = Path(request.workspace_path)
+                    ws.mkdir(parents=True, exist_ok=True)
+                    (ws / "step_01.md").write_text("# Step 1 OK\n", encoding="utf-8")
+                return EngineResult(
+                    request_id=request.request_id,
+                    provider_id="antigravity",
+                    adapter_id="antigravity_cli",
+                    connection_id=connection.connection_id if connection else "default_antigravity",
+                    platform_kind="agent_execution_platform",
+                    status="SUCCEEDED",
+                    response_text="Step 1 done cleanly.",
+                    started_at=now,
+                    finished_at=now,
+                    duration_ms=5,
+                    telemetry=EngineTelemetry(
+                        duration_ms=5,
+                        telemetry_status="UNAVAILABLE_FROM_PROVIDER",
+                        telemetry_source="unavailable",
+                    ),
+                )
+            return EngineResult(
+                request_id=request.request_id,
+                provider_id="antigravity",
+                adapter_id="antigravity_cli",
+                connection_id=connection.connection_id if connection else "default_antigravity",
+                platform_kind="agent_execution_platform",
+                status="TIMED_OUT",
+                started_at=now,
+                finished_at=now,
+                duration_ms=10,
+                telemetry=EngineTelemetry(
+                    duration_ms=10,
+                    telemetry_status="UNAVAILABLE_FROM_PROVIDER",
+                    telemetry_source="unavailable",
+                ),
+                error=EngineError(
+                    error_code="TIMED_OUT",
+                    message="Simulated step 2 timeout.",
+                    retryable=False,
+                    error_source="provider",
+                ),
+            )
+
+    reg = EngineRegistry()
+    reg.register_adapter(_PartialFailStub(), set_default_for_provider=True)
+    container = build_application_container(_cfg(tmp_path, "partial_chk"), overrides=ApplicationOverrides(engine_registry=reg))
+    auth = _op_auth()
+    try:
+        res = container.coordinator.execute_pipeline(
+            PipelineExecutionRequest(
+                prompt="Run partial failure checklist preservation test",
+                title="Partial Checklist Preservation",
+                steps=[
+                    PipelineStepInput(
+                        step_id="step_01",
+                        title="Step 1 Succeeds",
+                        description="Write step_01.md",
+                        required_capabilities=["workspace_artifact_authoring"],
+                        expected_outputs=["workspace/{task_id}/outputs/step_01.md"],
+                        allowed_write_paths=["workspace/{task_id}/outputs/step_01.md"],
+                        acceptance_criteria=["step_01.md created"],
+                        proposed_agent_ids=["it.artifact_worker"],
+                        safe_retry=True,
+                    ),
+                    PipelineStepInput(
+                        step_id="step_02",
+                        title="Step 2 Times Out",
+                        description="Simulate timeout on step 2",
+                        required_capabilities=["independent_qa_verification"],
+                        expected_outputs=["workspace/{task_id}/outputs/step_02.md"],
+                        allowed_write_paths=["workspace/{task_id}/outputs/step_02.md"],
+                        acceptance_criteria=["step_02.md created"],
+                        proposed_agent_ids=["qa.verification_auditor"],
+                        safe_retry=True,
+                    ),
+                ],
+                required_outputs=["workspace/{task_id}/outputs/step_01.md", "workspace/{task_id}/outputs/step_02.md"],
+                acceptance_criteria=["Complete both steps"],
+                auto_plan=False,
+                orchestration_mode="team",
+                safe_retry=True,
+                max_retries=0,
+                auth_context=auth,
+            )
+        )
+        assert res.task_status == "FAILED"
+        items = sorted(container.store.metadata.list_checklist_items(res.task_id), key=lambda x: x.order)
+        assert len(items) == 2
+        assert items[0].status == "COMPLETED"
+        assert items[0].evidence_reference is not None
+        assert items[0].evidence_reference.startswith("art_")
+        assert items[0].completed_at is not None
+        assert items[1].status == "PENDING"
+    finally:
+        shutdown_application(container)

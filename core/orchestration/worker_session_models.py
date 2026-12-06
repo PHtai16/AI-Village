@@ -303,7 +303,7 @@ class WorkerExecutionRequest(BaseModel):
     provider_id: SnakeId | None = None
     connection_id: SnakeId | None = None
     model_id: str | None = Field(default=None, min_length=1, max_length=128)
-    timeout_seconds: float = Field(default=60.0, gt=0.0, le=600.0)
+    timeout_seconds: float = Field(default=60.0, gt=0.0, le=3600.0)
     execution_mode: Literal["text", "structured", "accept-edits", "plan"] = "accept-edits"
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
     correlation_id: str | None = Field(default=None, min_length=1, max_length=80)

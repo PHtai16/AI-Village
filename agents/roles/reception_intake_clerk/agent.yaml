@@ -58,5 +58,5 @@ permissions:
     - "files.delete"
 
 limits:
-  timeout_seconds: 240
+  timeout_seconds: 600
   max_retries: 1

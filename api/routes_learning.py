@@ -155,8 +155,8 @@ def execute_campaign_task_via_coordinator(
         if agent_rec is not None and agent_rec.manifest.capabilities.skills
         else ["workspace_artifact_authoring"]
     )
-    agent_limit = float(agent_rec.manifest.limits.timeout_seconds) if agent_rec is not None else 240.0
-    step_timeout = min(float(camp.limits.step_timeout_seconds), agent_limit, 600.0)
+    agent_limit = float(agent_rec.manifest.limits.timeout_seconds) if agent_rec is not None else 600.0
+    step_timeout = min(float(camp.limits.step_timeout_seconds), agent_limit, 3600.0)
 
     knowledge_ctx = _build_department_knowledge_context(
         c,
@@ -385,7 +385,7 @@ def create_learning_router(
                 max_tasks_per_wave=int(body.get("max_tasks_per_wave", 6)),
                 max_retries_per_task=int(body.get("max_retries_per_task", 1)),
                 max_consecutive_failures=int(body.get("max_consecutive_failures", 2)),
-                step_timeout_seconds=float(body.get("step_timeout_seconds", 240.0)),
+                step_timeout_seconds=float(body.get("step_timeout_seconds", 600.0)),
                 max_tokens_per_wave=(int(body["max_tokens_per_wave"]) if body.get("max_tokens_per_wave") is not None else None),
                 max_failure_rate=float(body.get("max_failure_rate", 0.6)),
             )
@@ -685,8 +685,8 @@ def create_learning_router(
                     if agent_rec is not None and agent_rec.manifest.capabilities.skills
                     else ["workspace_artifact_authoring"]
                 )
-                agent_limit = float(agent_rec.manifest.limits.timeout_seconds) if agent_rec is not None else 240.0
-                step_timeout = min(float(item.get("timeout_seconds") or 240.0), agent_limit, 600.0)
+                agent_limit = float(agent_rec.manifest.limits.timeout_seconds) if agent_rec is not None else 600.0
+                step_timeout = min(float(item.get("timeout_seconds") or 600.0), agent_limit, 3600.0)
                 exp_outs = [str(o) for o in (item.get("expected_outputs") or [f"workspace/{{task_id}}/outputs/step_{idx:02d}.md"])]
                 read_paths = [str(p) for p in (item.get("allowed_read_paths") or [])]
                 crits = [str(cr) for cr in (item.get("acceptance_criteria") or ["Deliverable verified cleanly on disk."])]
@@ -747,7 +747,7 @@ def create_learning_router(
                 auto_meeting=bool(payload.get("auto_meeting", False)),
                 safe_retry=False,
                 max_retries=0,
-                timeout_seconds=max((float(s.timeout_seconds or 240.0) for s in step_specs), default=240.0),
+                timeout_seconds=max((float(s.timeout_seconds or 600.0) for s in step_specs), default=600.0),
                 metadata={
                     "learning_stage": "TRANSFER",
                     "collaboration_scenario": scenario_name,

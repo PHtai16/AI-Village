@@ -174,7 +174,7 @@ class CampaignLimits(BaseModel):
     max_tasks_per_wave: int = Field(default=6, ge=1, le=50)
     max_retries_per_task: int = Field(default=1, ge=0, le=3)
     max_consecutive_failures: int = Field(default=2, ge=1, le=20)
-    step_timeout_seconds: float = Field(default=120.0, gt=0.0, le=600.0)
+    step_timeout_seconds: float = Field(default=600.0, gt=0.0, le=3600.0)
     max_tokens_per_wave: int | None = Field(default=None, ge=100)
     max_failure_rate: float = Field(default=0.6, gt=0.0, le=1.0)
     min_pattern_occurrences: int = Field(default=2, ge=2, le=20)

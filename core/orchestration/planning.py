@@ -1143,7 +1143,7 @@ class MasterPlanningService:
         workspace_path: str | Path | None = None,
         max_json_retries: int = 1,
         require_explicit_outputs: bool = False,
-        timeout_seconds: float = 120.0,
+        timeout_seconds: float = 600.0,
         approval_id: str | None = None,
         correlation_id: str | None = None,
     ) -> PlanningOutcome:
@@ -1220,7 +1220,7 @@ class MasterPlanningService:
                 model_id=brief.preferred_model_id,
                 prompt=attempt_prompt,
                 workspace_path=effective_workspace,
-                timeout_seconds=max(5, min(600, int(round(timeout_seconds)))),
+                timeout_seconds=max(5, min(3600, int(round(timeout_seconds)))),
                 capabilities_required=["text_generation"],
                 execution_mode="text",
                 data_locality=(

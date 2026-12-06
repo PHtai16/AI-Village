@@ -1357,8 +1357,8 @@ def test_terminal_tasks_auto_resolve_and_filter_intake_inbox(tmp_path: Path) -> 
 
 
 def test_cong1_orphan_session_sweep_lean_skills_and_resume_bg(tmp_path: Path) -> None:
-    """Cổng 1: 120s timeout default, lean SKILL.md projection, and UI RESUME dispatches background run."""
-    assert PipelineExecutionRequest.model_fields["timeout_seconds"].default == 120.0
+    """Cổng 1: 600s timeout default, lean SKILL.md projection, and UI RESUME dispatches background run."""
+    assert PipelineExecutionRequest.model_fields["timeout_seconds"].default == 600.0
 
     # Lean SKILL.md projection skips heavy helper directories when SKILL.md exists
     fake_repo_skills = tmp_path / "skills_src"

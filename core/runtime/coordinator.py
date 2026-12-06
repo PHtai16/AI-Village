@@ -2225,7 +2225,7 @@ class ApplicationCoordinator:
                         else:
                             manifest_limit = self._worker_sessions.get_agent_timeout_limit(agent_id)
                             step_timeout = (
-                                min(request.timeout_seconds, manifest_limit)
+                                float(manifest_limit)
                                 if manifest_limit is not None
                                 else request.timeout_seconds
                             )
@@ -2648,6 +2648,31 @@ class ApplicationCoordinator:
                                     assert outcome.session_id is not None
                                     step_producers[step_id] = (agent_id, outcome.session_id, art_ids)
                                     completed_step_ids.add(step_id)
+                                    if art_ids:
+                                        chk_order = step_idx_by_id.get(step_id)
+                                        step_chk_ts = self._next_ts(floor=usage_ts)
+                                        for item in self._metadata.list_checklist_items(task.task_id):
+                                            matched = (
+                                                (plan_step.checklist_item_id and item.checklist_item_id == plan_step.checklist_item_id)
+                                                or (not plan_step.checklist_item_id and chk_order is not None and item.order == chk_order)
+                                            )
+                                            if matched and item.status != "COMPLETED":
+                                                done_ts = (
+                                                    self._next_ts(floor=max(step_chk_ts, item.created_at))
+                                                    if item.created_at is not None
+                                                    else step_chk_ts
+                                                )
+                                                self._metadata.save_checklist_item(
+                                                    item.model_copy(
+                                                        update={
+                                                            "status": "COMPLETED",
+                                                            "evidence_reference": art_ids[0],
+                                                            "completed_at": done_ts,
+                                                        }
+                                                    )
+                                                )
+                                                checklist_items = self._metadata.list_checklist_items(task.task_id)
+                                                break
                                     step_summaries.append(
                                         PipelineStepSummary(
                                             step_id=step_id,
@@ -2837,7 +2862,7 @@ class ApplicationCoordinator:
                     completed_item = item.model_copy(
                         update={
                             "status": "COMPLETED",
-                            "evidence_reference": primary_evidence_id,
+                            "evidence_reference": primary_evidence_id or item.evidence_reference,
                             "completed_at": chk_ts,
                         }
                     )

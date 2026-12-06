@@ -1620,7 +1620,7 @@ class WorkerSessionLifecycleService:
             prompt=pinned_summary,
             context=combined_context,
             workspace_path=str(engine_ws_dir),
-            timeout_seconds=max(1, min(600, int(round(request.timeout_seconds)))),
+            timeout_seconds=max(1, min(3600, int(round(request.timeout_seconds)))),
             execution_mode=request.execution_mode,
             data_locality=data_locality,
             session_reference=EngineSessionReference(

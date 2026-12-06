@@ -120,7 +120,7 @@ class AntigravityHandshakeRequest(BaseModel):
 
     prompt: str = Field(min_length=1, max_length=16000)
     workspace_path: str = Field(min_length=1)
-    timeout_seconds: int = Field(default=60, ge=5, le=600)
+    timeout_seconds: int = Field(default=60, ge=5, le=3600)
     sandbox: bool = False
     model: str | None = None
 
@@ -159,7 +159,7 @@ class AntigravityToolExecutionRequest(BaseModel):
     source_files_to_protect: list[str] = Field(default_factory=list)
     expected_content: str | None = None
     required_substrings: list[str] = Field(default_factory=list)
-    timeout_seconds: int = Field(default=90, ge=5, le=600)
+    timeout_seconds: int = Field(default=90, ge=5, le=3600)
     require_sandbox: bool = True
     execution_mode: Literal["accept-edits", "plan"] = "accept-edits"
     model: str | None = None
@@ -201,7 +201,7 @@ class AntigravityStreamRequest(BaseModel):
 
     prompt: str = Field(min_length=1, max_length=16000)
     workspace_path: str = Field(min_length=1)
-    timeout_seconds: int = Field(default=90, ge=5, le=600)
+    timeout_seconds: int = Field(default=90, ge=5, le=3600)
     require_sandbox: bool = True
     execution_mode: Literal["accept-edits", "plan"] = "accept-edits"
     model: str | None = None
@@ -306,7 +306,7 @@ class AntigravitySessionConfig(BaseModel):
     deny_shell_commands: bool = True
     require_sandbox: bool = True
     execution_mode: Literal["accept-edits", "plan"] = "accept-edits"
-    timeout_seconds: int = Field(default=90, ge=5, le=600)
+    timeout_seconds: int = Field(default=90, ge=5, le=3600)
     model: str | None = None
     max_payload_chars: int = Field(default=512, ge=64, le=4096)
     max_line_bytes: int = Field(default=262144, ge=1024, le=4194304)

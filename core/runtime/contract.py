@@ -139,7 +139,7 @@ class AgentRuntimeRequest(BaseModel):
     workspace_scope: WorkspaceScope
     routing: ExecutionRouting
     acceptance: ArtifactAcceptanceSpec
-    timeout_seconds: int = Field(default=90, ge=1, le=600)
+    timeout_seconds: int = Field(default=600, ge=1, le=3600)
     orchestrator_session_id: str | None = None
     worker_session_id: str | None = None
     metadata: dict[str, str | int | float | bool | None] = Field(default_factory=dict)

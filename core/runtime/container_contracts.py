@@ -40,7 +40,7 @@ class ApplicationConfig(BaseModel):
     default_connection_id: SnakeId = "default_antigravity"
     default_model_id: str | None = Field(default=None, min_length=1, max_length=128)
     default_lease_ttl_seconds: int = Field(default=300, ge=5, le=86400)
-    default_step_timeout_seconds: float = Field(default=120.0, gt=0.0, le=600.0)
+    default_step_timeout_seconds: float = Field(default=600.0, gt=0.0, le=3600.0)
     enable_startup_recovery: bool = True
     auto_migrate: bool = True
     register_default_tools: bool = True
