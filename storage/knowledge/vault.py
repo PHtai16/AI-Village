@@ -134,17 +134,20 @@ class EvidenceAndKnowledgeService:
         task_id: str | None = None,
         run_id: str | None = None,
     ) -> None:
-        decision = self._permissions.evaluate_and_audit(
-            PolicyRequest(
-                auth_context=auth_context,
-                action=action,
-                resource=resource,
-                task_id=task_id,
-                run_id=run_id,
-                parameters={},
-                correlation_id=f"knw-{action}-{abs(hash(resource)) % 100000}",
-                timestamp=timestamp,
-            )
+        req = PolicyRequest(
+            auth_context=auth_context,
+            action=action,
+            resource=resource,
+            task_id=task_id,
+            run_id=run_id,
+            parameters={},
+            correlation_id=f"knw-{action}-{abs(hash(resource)) % 100000}",
+            timestamp=timestamp,
+        )
+        decision = (
+            self._permissions.evaluate_read_and_audit_denials(req)
+            if action.endswith(".read") and hasattr(self._permissions, "evaluate_read_and_audit_denials")
+            else self._permissions.evaluate_and_audit(req)
         )
         if decision.decision != "ALLOW":
             raise VaultError("PERMISSION_DENIED", decision.message)

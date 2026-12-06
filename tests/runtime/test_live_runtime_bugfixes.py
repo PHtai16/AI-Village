@@ -14,6 +14,7 @@ from api.auth import LocalPolicyAuthResolver
 from api.bootstrap import ApplicationOverrides, build_application_container, shutdown_application
 from core.contracts.event import Event
 from core.contracts.identifiers import new_event_id, new_task_id
+from core.contracts.task import Task
 from core.governance.models import TrustedAuthContext
 from core.runtime.pipeline import PipelineExecutionRequest
 from engines.registry import EngineRegistry
@@ -89,6 +90,15 @@ def test_read_allow_suppresses_audit_while_deny_and_write_audit(tmp_path: Path) 
             owns_container=False,
         )
         with TestClient(app) as client:
+            qa_tid = new_task_id()
+            c.store.tasks.create_task(
+                Task(
+                    task_id=qa_tid,
+                    title="Read Audit QA Task",
+                    description="Verify /qa read produces zero audit rows",
+                    requested_by="operator.alice",
+                )
+            )
             seq_before = c.store.events.get_max_sequence()
             for ep in (
                 "/api/v1/overview",
@@ -97,6 +107,8 @@ def test_read_allow_suppresses_audit_while_deny_and_write_audit(tmp_path: Path) 
                 "/api/v1/notifications?unread_only=false",
                 "/api/v1/approvals",
                 "/api/v1/learning/overview",
+                f"/api/v1/tasks/{qa_tid}/qa",
+                "/api/v1/learning/knowledge",
             ):
                 resp = client.get(ep)
                 assert resp.status_code == 200, f"{ep} failed: {resp.text}"
