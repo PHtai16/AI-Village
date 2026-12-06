@@ -155,9 +155,6 @@ def test_every_single_phase07_tool_executes_end_to_end(tmp_path: Path) -> None:
 
         ws = tmp_path / "ws"
         ws.mkdir()
-        subprocess.run(["git", "init"], cwd=ws, check=True, capture_output=True)
-        subprocess.run(["git", "config", "user.email", "qa@example.com"], cwd=ws, check=True)
-        subprocess.run(["git", "config", "user.name", "QA"], cwd=ws, check=True)
         (ws / "script.py").write_text("print('hi')\n", encoding="utf-8")
         pdf = pymupdf.open()
         pdf.new_page().insert_text((72, 72), "Sample PDF")
@@ -282,6 +279,10 @@ def test_every_single_phase07_tool_executes_end_to_end(tmp_path: Path) -> None:
                 ("tools.browser.session", {"url": base_url, "action": "screenshot", "screenshot_path": "s.png"}),
             ]
             for idx, (tid, params) in enumerate(calls, start=1):
+                if tid == "tools.code.git_inspect":
+                    subprocess.run(["git", "init"], cwd=ws, check=True, capture_output=True)
+                    subprocess.run(["git", "config", "user.email", "qa@example.com"], cwd=ws, check=True)
+                    subprocess.run(["git", "config", "user.name", "QA"], cwd=ws, check=True)
                 res = _call(tid, params, idx)
                 assert res.status == "SUCCESS", f"{tid} failed: {res.error_code} {res.error_message}"
                 executed_ok.add(tid)
