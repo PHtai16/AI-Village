@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import logging
+import os
 from pathlib import Path
 import re
 import shutil
@@ -20,8 +21,10 @@ from api.auth import (
 from api.schemas import (
     ChatMessageHttpRequest,
     CreateProjectRequest,
+    CreateWorktreeHttpRequest,
     DecideApprovalHttpRequest,
     InterruptTaskHttpRequest,
+    MergeWorktreeHttpRequest,
     ResolveTaskIncidentHttpRequest,
     SubmitTaskHttpRequest,
     TransitionTaskHttpRequest,
@@ -1171,6 +1174,121 @@ def create_mission_router(
                 "updated_by": saved.get("updated_by"),
                 "updated_at": saved.get("updated_at"),
             }
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    def _worktree_manager(c: Any) -> Any:
+        from tools.code.worktree import GitWorktreeManager
+
+        repo_override = os.getenv("AI_VILLAGE_SELF_HEAL_REPO_ROOT")
+        repo_root = Path(repo_override).resolve() if repo_override else Path(__file__).resolve().parents[1]
+        return GitWorktreeManager(repo_root=repo_root, worktrees_root=c.config.runtime_dir / "worktrees")
+
+    @router.post("/self-heal/worktrees", status_code=201)
+    def create_self_heal_worktree(body: CreateWorktreeHttpRequest, request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.create", f"worktree:{body.task_id}:{body.step_id}")
+            mgr = _worktree_manager(c)
+            sess = mgr.create_worktree(
+                body.task_id,
+                body.step_id,
+                base_ref=body.base_ref,
+                require_clean=body.require_clean,
+            )
+            return sess.model_dump(mode="json")
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.get("/self-heal/worktrees/{task_id}/{step_id}/audit")
+    def audit_self_heal_worktree(task_id: str, step_id: str, request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "git.read", f"worktree:{task_id}:{step_id}")
+            mgr = _worktree_manager(c)
+            sess = mgr._session_for(task_id, step_id)
+            return mgr.inspect_diff(sess).model_dump(mode="json")
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/self-heal/worktrees/{task_id}/{step_id}/merge")
+    def merge_self_heal_worktree(
+        task_id: str,
+        step_id: str,
+        body: MergeWorktreeHttpRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            mgr = _worktree_manager(c)
+            sess = mgr._session_for(task_id, step_id)
+            audit = mgr.inspect_diff(sess)
+            if audit.violations:
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "error_code": "GOVERNANCE_DENIED",
+                        "violations": audit.violations,
+                        "message": "; ".join(audit.violations),
+                    },
+                )
+
+            def _do_verify_and_merge() -> dict[str, Any]:
+                report = mgr.verify_worktree(
+                    sess,
+                    pytest_targets=body.pytest_targets,
+                    run_ui_build=body.run_ui_build,
+                )
+                if not report.passed:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={
+                            "error_code": "WORKTREE_VERIFICATION_FAILED",
+                            "message": report.detail,
+                            "verification": report.model_dump(mode="json"),
+                        },
+                    )
+                try:
+                    merged = mgr.merge_worktree(sess, commit_message=body.commit_message)
+                except RuntimeError as merr:
+                    if str(merr).startswith("MERGE_CONFLICT:"):
+                        raise HTTPException(
+                            status_code=409,
+                            detail={"error_code": "MERGE_CONFLICT", "message": str(merr)},
+                        ) from merr
+                    raise
+                return {
+                    "verification": report.model_dump(mode="json"),
+                    "merge": merged.model_dump(mode="json"),
+                }
+
+            return execute_governed_action(
+                c,
+                auth_context=auth,
+                action="code.merge_worktree",
+                resource=f"worktree:{task_id}:{step_id}",
+                parameters={
+                    "task_id": task_id,
+                    "step_id": step_id,
+                    "patch_sha256": audit.patch_sha256,
+                    "changed_files": audit.changed_files,
+                },
+                risk_summary=f"Verify and merge self-heal worktree '{task_id}/{step_id}'",
+                approval_id=body.approval_id,
+                action_fn=_do_verify_and_merge,
+            )
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.delete("/self-heal/worktrees/{task_id}/{step_id}")
+    def delete_self_heal_worktree(task_id: str, step_id: str, request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "task.create", f"worktree:{task_id}:{step_id}")
+            mgr = _worktree_manager(c)
+            sess = mgr._session_for(task_id, step_id)
+            removed = mgr.remove_worktree(sess, force=True, delete_branch=True)
+            return {"removed": removed, "task_id": task_id, "step_id": step_id}
         except Exception as exc:
             raise map_domain_exception(exc) from exc
 

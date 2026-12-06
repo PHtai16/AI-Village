@@ -81,6 +81,7 @@ PERMISSION_MATRIX_ACTIONS: frozenset[str] = frozenset(
         "skill.benchmark",
         "skill.activate",
         "skill.rollback",
+        "code.merge_worktree",
     }
 )
 
@@ -192,6 +193,7 @@ def build_default_policy_rules() -> list[PolicyRule]:
                 "trash.purge",
                 "vault.restore",
                 "settings.update",
+                "code.merge_worktree",
             ],
             approval_required=True,
         ),

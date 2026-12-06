@@ -71,6 +71,11 @@ def build_docker_sandbox_command(
     sandbox_image: str = DEFAULT_SANDBOX_IMAGE,
 ) -> list[str]:
     """Build hardened non-networked, read-only Docker CLI arguments without host fallback."""
+    resolved_ws = real_workspace.resolve()
+    if (resolved_ws / ".env").exists() or (resolved_ws / ".git").exists():
+        raise ValueError(
+            "Refusing Docker mount of workspace containing .env or .git repository root."
+        )
     inner_cmd = ["python", rel_target, *extra_args] if operation == "python_script" else [
         "pytest",
         rel_target,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import importlib.util
 import json
 import logging
@@ -14,13 +15,14 @@ import socket
 import subprocess
 import sys
 import threading
-from typing import Callable, Literal, MutableMapping, Sequence
+from typing import Any, Callable, Literal, MutableMapping, Sequence
 import webbrowser
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from engines.antigravity.adapter import AntigravityAdapter
 from storage.db import get_schema_version, sqlite_connection
+from storage.repositories.cleanup_repo import backup_sqlite_hot
 
 logger = logging.getLogger(__name__)
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -540,12 +542,45 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("critical", "error", "warning", "info", "debug"),
         help="Uvicorn log level (default: info).",
     )
+    parser.add_argument(
+        "--allow-insecure-lan",
+        action="store_true",
+        help="Allow binding 0.0.0.0 without AI_VILLAGE_API_TOKEN (unsafe on untrusted networks).",
+    )
     return parser
 
 
+def _run_backup_cli(argv: Sequence[str]) -> int:
+    b_parser = argparse.ArgumentParser(prog="ai-village backup", description="Hot SQLite backup utility.")
+    b_parser.add_argument("--db-path", default=os.getenv("AI_VILLAGE_DB_PATH", str(REPO_ROOT / ".runtime" / "ai_village.db")))
+    b_parser.add_argument("--backup-dir", default=str(REPO_ROOT / ".runtime" / "backups"))
+    b_parser.add_argument("--keep", type=int, default=7)
+    b_parser.add_argument("--check-only", action="store_true")
+    b_parser.add_argument("--json", action="store_true")
+    b_args = b_parser.parse_args(list(argv))
+    db_p = Path(b_args.db_path)
+    if not db_p.is_absolute():
+        db_p = REPO_ROOT / db_p
+    dir_p = Path(b_args.backup_dir)
+    if not dir_p.is_absolute():
+        dir_p = REPO_ROOT / dir_p
+    try:
+        report = backup_sqlite_hot(db_p, dir_p, keep=max(1, b_args.keep), check_only=bool(b_args.check_only))
+    except Exception as exc:
+        sys.stderr.write(f"ERROR: {exc}\n")
+        return 1
+    sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run local doctor checks and optionally launch the Mission Control ASGI server."""
-    args = build_parser().parse_args(list(argv) if argv is not None else None)
+    """Run local doctor checks, optional backup subcommand, or launch the Mission Control ASGI server."""
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "backup":
+        load_dotenv_safe(REPO_ROOT / ".env")
+        return _run_backup_cli(raw_argv[1:])
+
+    args = build_parser().parse_args(raw_argv)
     env_path = Path(args.env_file)
     if not env_path.is_absolute():
         env_path = REPO_ROOT / env_path
@@ -555,6 +590,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     host = str(args.host or os.getenv("AI_VILLAGE_API_HOST") or "127.0.0.1")
     port_raw = args.port if args.port is not None else int(os.getenv("AI_VILLAGE_API_PORT") or "8000")
+
+    if host in {"0.0.0.0", "::"} and not os.getenv("AI_VILLAGE_API_TOKEN", "").strip() and not args.allow_insecure_lan:
+        sys.stderr.write(
+            "ERROR: Refusing to bind 0.0.0.0 without AI_VILLAGE_API_TOKEN set (pass --allow-insecure-lan to override).\n"
+        )
+        return 2
 
     if args.build_ui and not args.check_only:
         try:
@@ -601,12 +642,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 __all__ = [
     "DependencyCheckItem",
     "DoctorReport",
+    "backup_sqlite_hot",
     "build_parser",
     "format_doctor_report",
     "is_port_available",
     "load_dotenv_safe",
     "main",
     "run_doctor",
+    "upsert_dotenv_secret",
 ]
 
 

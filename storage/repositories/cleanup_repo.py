@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+import gzip
 import json
 import os
 from pathlib import Path
@@ -770,3 +771,122 @@ class SQLiteCleanupRepository:
                 """
             ).fetchall()
             return [(str(r["task_id"]), r["latest_run_id"]) for r in rows]
+
+
+def archive_closed_task_events(
+    db_path: Path,
+    *,
+    older_than_days: int = 30,
+    archive_dir: Path | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Export closed-task events older than ``older_than_days`` to gzip JSONL and checkpoint WAL.
+
+    shortcut: events table is append-only by DB trigger; archives closed-task events + checkpoints WAL without deleting audit rows
+    """
+    resolved_db = Path(db_path).resolve()
+    ref_now = now or datetime.now(timezone.utc)
+    cutoff_iso = (ref_now - timedelta(days=max(0, int(older_than_days)))).isoformat()
+    conn = sqlite3.connect(str(resolved_db), timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            """
+            SELECT e.sequence_number, e.event_id, e.timestamp, e.event_type, e.source,
+                   e.task_id, e.run_id, e.redacted_payload_json
+            FROM events e
+            INNER JOIN tasks t ON t.task_id = e.task_id
+            WHERE t.status IN ('COMPLETED', 'FAILED', 'CANCELLED')
+              AND e.timestamp < ?
+            ORDER BY e.sequence_number ASC;
+            """,
+            (cutoff_iso,),
+        ).fetchall()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+    finally:
+        conn.close()
+
+    archive_file: str | None = None
+    if rows and archive_dir is not None:
+        out_dir = Path(archive_dir).resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_path = out_dir / f"events_archive_{ref_now.strftime('%Y%m%d_%H%M%S')}.jsonl.gz"
+        with gzip.open(out_path, "wt", encoding="utf-8") as gz:
+            for row in rows:
+                gz.write(json.dumps(dict(row), ensure_ascii=False) + "\n")
+        archive_file = str(out_path)
+
+    return {
+        "archived_count": len(rows),
+        "cutoff_iso": cutoff_iso,
+        "archive_path": archive_file,
+        "wal_checkpointed": True,
+    }
+
+
+def backup_sqlite_hot(
+    db_path: Path,
+    backup_dir: Path,
+    *,
+    keep: int = 7,
+    check_only: bool = False,
+    min_free_bytes: int = 50 * 1024 * 1024,
+) -> dict[str, Any]:
+    """Perform an online WAL-safe SQLite backup with PRAGMA integrity_check and rotation."""
+    resolved_db = Path(db_path).resolve()
+    resolved_dir = Path(backup_dir).resolve()
+    if not resolved_db.is_file():
+        raise FileNotFoundError(f"Source database does not exist: {resolved_db}")
+
+    usage_target = resolved_dir if resolved_dir.exists() else resolved_db.parent
+    free_bytes = shutil.disk_usage(usage_target).free
+    existing = sorted(resolved_dir.glob("ai_village_*.db")) if resolved_dir.is_dir() else []
+    if free_bytes < min_free_bytes:
+        raise RuntimeError(f"Insufficient disk space for backup: {free_bytes} bytes free.")
+
+    if check_only:
+        return {
+            "ok": True,
+            "check_only": True,
+            "db_path": str(resolved_db),
+            "backup_dir": str(resolved_dir),
+            "existing_backups": len(existing),
+            "free_bytes": free_bytes,
+            "keep": keep,
+        }
+
+    resolved_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    dest = resolved_dir / f"ai_village_{stamp}.db"
+    src_conn = sqlite3.connect(str(resolved_db), timeout=30.0)
+    dst_conn = sqlite3.connect(str(dest), timeout=30.0)
+    try:
+        src_conn.backup(dst_conn)
+        chk = dst_conn.execute("PRAGMA integrity_check;").fetchone()
+        if not chk or str(chk[0]).lower() != "ok":
+            raise RuntimeError(f"Backup PRAGMA integrity_check failed: {chk}")
+    except Exception:
+        dst_conn.close()
+        src_conn.close()
+        if dest.exists():
+            dest.unlink(missing_ok=True)
+        raise
+    else:
+        dst_conn.close()
+        src_conn.close()
+
+    all_backups = sorted(resolved_dir.glob("ai_village_*.db"))
+    pruned: list[str] = []
+    if keep > 0 and len(all_backups) > keep:
+        for old in all_backups[: len(all_backups) - keep]:
+            old.unlink(missing_ok=True)
+            pruned.append(old.name)
+
+    return {
+        "ok": True,
+        "check_only": False,
+        "backup_path": str(dest),
+        "integrity_check": "ok",
+        "pruned": pruned,
+        "retained_count": min(len(all_backups), max(1, keep)),
+    }

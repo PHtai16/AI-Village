@@ -1,3 +1,26 @@
+const _API_TOKEN_STORAGE_KEY = 'aiv_api_token';
+
+export function getApiToken() {
+  try {
+    return window.sessionStorage.getItem(_API_TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setApiToken(token) {
+  try {
+    const cleaned = String(token || '').trim();
+    if (cleaned) {
+      window.sessionStorage.setItem(_API_TOKEN_STORAGE_KEY, cleaned);
+    } else {
+      window.sessionStorage.removeItem(_API_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage unavailability safely
+  }
+}
+
 export class ApiError extends Error {
   constructor(status, errorCode, message, detail = null) {
     super(message);
@@ -9,8 +32,10 @@ export class ApiError extends Error {
 }
 
 async function requestJson(url, options = {}) {
+  const token = getApiToken();
   const headers = {
     Accept: 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(options.body ? { 'Content-Type': 'application/json' } : {}),
     ...(options.headers || {}),
   };

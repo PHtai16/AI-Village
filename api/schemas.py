@@ -200,6 +200,28 @@ class DiscoverModelsHttpRequest(BaseModel):
     api_key: str | None = Field(default=None, max_length=512)
 
 
+class CreateWorktreeHttpRequest(BaseModel):
+    """HTTP payload creating an isolated Git worktree for governed self-healing or coding."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: str = Field(min_length=1, max_length=64)
+    step_id: str = Field(min_length=1, max_length=64)
+    base_ref: str = Field(default="HEAD", min_length=1, max_length=128)
+    require_clean: bool = False
+
+
+class MergeWorktreeHttpRequest(BaseModel):
+    """HTTP payload verifying and merging a governed self-healing worktree after approval."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    commit_message: str = Field(min_length=5, max_length=200)
+    pytest_targets: list[str] = Field(default_factory=list, max_length=20)
+    run_ui_build: bool = False
+    approval_id: str | None = None
+
+
 class CompareArtifactsHttpRequest(BaseModel):
     """HTTP payload requesting deterministic comparison between two Artifact IDs."""
 
