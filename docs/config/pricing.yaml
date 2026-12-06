@@ -1,0 +1,16 @@
+# Static USD pricing table (USD per 1M tokens) for API cost estimation only.
+# actual_cost_usd remains null unless the provider returns verified billing data.
+effective_date: "2026-12"
+pricing_table_ref: "pricing_yaml:2026-12"
+
+# shortcut: static peak pricing YAML; extend entries as official API bills are verified
+providers:
+  deepseek:
+    deepseek-flash:
+      input_per_1m_usd: 0.30
+      output_per_1m_usd: 1.20
+    deepseek-v4-pro:
+      input_per_1m_usd: 1.32
+      output_per_1m_usd: 3.96
+  ollama:
+    local_zero_cost: true

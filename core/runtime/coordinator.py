@@ -106,6 +106,7 @@ from core.tasks.transitions import (
 )
 from engines.antigravity.diagnostics import redact_secrets
 from engines.antigravity.skill_bridge import select_skills_for_step
+from engines.pricing import estimate_cost_usd
 from engines.provider_manager import ProviderManagementService
 
 logger = logging.getLogger(__name__)
@@ -970,12 +971,29 @@ class ApplicationCoordinator:
         else:
             tok_status = "UNAVAILABLE_FROM_PROVIDER"
 
+        pricing_table_ref: str | None = None
+        is_estimated = False
+        estimate_label: str | None = None
         if actual_cost is not None:
             cost_source = "PROVIDER_BILLED"
         elif est_cost is not None:
             cost_source = "ESTIMATED_LOCAL_PRICING_TABLE"
+            pricing_table_ref = "provider_telemetry_estimate"
+            is_estimated = True
+            estimate_label = "Provider telemetry estimated cost."
         else:
-            cost_source = "UNAVAILABLE_FROM_PROVIDER"
+            est_res = estimate_cost_usd(
+                getattr(eng, "provider_id", None) or request.provider_id,
+                getattr(eng, "model_id", None) or request.model_id,
+                in_tok,
+                out_tok,
+            )
+            cost_source = est_res.cost_source
+            actual_cost = est_res.actual_cost_usd
+            est_cost = est_res.estimated_cost_usd
+            pricing_table_ref = est_res.pricing_table_ref
+            is_estimated = est_res.is_estimated
+            estimate_label = est_res.estimate_label
 
         if dur_ms is None:
             dur_src = "UNAVAILABLE"
@@ -1006,6 +1024,9 @@ class ApplicationCoordinator:
                 actual_cost_usd=actual_cost,
                 estimated_cost_usd=est_cost,
                 cost_source=cost_source,  # type: ignore[arg-type]
+                pricing_table_ref=pricing_table_ref,
+                is_estimated=is_estimated,
+                estimate_label=estimate_label,
                 quota_units_used=request.requested_quota_units,
                 idempotency_key=f"usage:{run.run_id}:{step_id}:att{attempt}",
                 note=f"Immediate invocation telemetry for step '{step_id}' attempt={attempt}.",
