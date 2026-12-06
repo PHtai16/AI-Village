@@ -169,9 +169,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--timeout", type=float, default=600.0, help="Per-step timeout seconds (default: 600.0).")
     p_plan.add_argument(
         "--track",
-        choices=("standard", "academic_research"),
+        choices=("standard", "academic_research", "tool_grounded"),
         default="standard",
-        help="Training task track ('standard' or 'academic_research').",
+        help="Training task track ('standard', 'academic_research', or 'tool_grounded').",
     )
 
     p_train = sub.add_parser(
@@ -191,9 +191,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_train.add_argument("--max-tokens", type=int, default=None, help="Optional token budget ceiling per wave.")
     p_train.add_argument(
         "--track",
-        choices=("standard", "academic_research"),
+        choices=("standard", "academic_research", "tool_grounded"),
         default="standard",
-        help="Training task track ('standard' or 'academic_research').",
+        help="Training task track ('standard', 'academic_research', or 'tool_grounded').",
     )
     p_train.add_argument("--no-wait", action="store_true", help="Return immediately after starting background execution.")
     p_train.add_argument("--sync", action="store_true", help="Run synchronously in a single HTTP call instead of polling.")

@@ -8,6 +8,8 @@ import logging
 import re
 from typing import Any, Literal, Sequence
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from core.contracts.event import Event, sanitize_event_payload
 from core.contracts.identifiers import scrub_secret_text
 from core.departments.process_models import PatternAnalysisRequest
@@ -566,4 +568,124 @@ def _default_process_author(auth_context: TrustedAuthContext) -> TrustedAuthCont
         authenticated=True,
         allowed_actions=["knowledge.write", "knowledge.read", "skill.propose", "skill.create"],
         allowed_tools=[],
+    )
+
+
+class SkillAbRunSample(BaseModel):
+    """Single paired baseline or treatment benchmark observation for A/B skill evaluation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    case_id: str
+    passed: bool
+    quality_score: float = Field(ge=0.0, le=1.0)
+    total_tokens: int | None = Field(default=None, ge=0)
+    duration_ms: int | None = Field(default=None, ge=0)
+
+
+class SkillAbBenchmarkReport(BaseModel):
+    """Structured A/B comparison report comparing no-skill baseline against treatment runs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    skill_id: str
+    version: str
+    holdout_size: int = Field(ge=0)
+    min_holdout: int = Field(ge=1)
+    baseline_pass_rate: float = Field(ge=0.0, le=1.0)
+    treatment_pass_rate: float = Field(ge=0.0, le=1.0)
+    pass_rate_delta: float
+    baseline_avg_quality: float = Field(ge=0.0, le=1.0)
+    treatment_avg_quality: float = Field(ge=0.0, le=1.0)
+    quality_delta: float
+    baseline_avg_tokens: float | None = None
+    treatment_avg_tokens: float | None = None
+    token_delta_ratio: float | None = None
+    recommend_approval: bool
+    auto_approved: bool = False
+    reasons: list[str] = Field(default_factory=list)
+
+
+def evaluate_ab_benchmark(
+    *,
+    skill_id: str,
+    version: str,
+    baseline_runs: Sequence[SkillAbRunSample],
+    treatment_runs: Sequence[SkillAbRunSample],
+    min_holdout: int = 3,
+    max_token_increase_without_quality_gain: float = 0.20,
+) -> SkillAbBenchmarkReport:
+    """Compare baseline vs skill treatment runs; never auto-approves without human review."""
+    req_holdout = max(1, int(min_holdout))
+    holdout_size = min(len(baseline_runs), len(treatment_runs))
+    reasons: list[str] = []
+
+    if len(baseline_runs) != len(treatment_runs):
+        reasons.append(
+            f"Unpaired A/B samples: baseline={len(baseline_runs)}, treatment={len(treatment_runs)}."
+        )
+    if holdout_size < req_holdout:
+        reasons.append(f"Holdout size {holdout_size} is below minimum {req_holdout}.")
+
+    b_pass = (
+        round(sum(1 for r in baseline_runs if r.passed) / len(baseline_runs), 4)
+        if baseline_runs
+        else 0.0
+    )
+    t_pass = (
+        round(sum(1 for r in treatment_runs if r.passed) / len(treatment_runs), 4)
+        if treatment_runs
+        else 0.0
+    )
+    pass_delta = round(t_pass - b_pass, 4)
+
+    b_qual = (
+        round(sum(r.quality_score for r in baseline_runs) / len(baseline_runs), 4)
+        if baseline_runs
+        else 0.0
+    )
+    t_qual = (
+        round(sum(r.quality_score for r in treatment_runs) / len(treatment_runs), 4)
+        if treatment_runs
+        else 0.0
+    )
+    qual_delta = round(t_qual - b_qual, 4)
+
+    if t_pass < b_pass:
+        reasons.append(f"Treatment pass rate {t_pass:.4f} dropped below baseline {b_pass:.4f}.")
+
+    b_toks = [r.total_tokens for r in baseline_runs if r.total_tokens is not None]
+    t_toks = [r.total_tokens for r in treatment_runs if r.total_tokens is not None]
+    b_avg_tok = round(sum(b_toks) / len(b_toks), 2) if b_toks else None
+    t_avg_tok = round(sum(t_toks) / len(t_toks), 2) if t_toks else None
+    tok_ratio: float | None = None
+    if b_avg_tok is not None and t_avg_tok is not None and b_avg_tok > 0.0:
+        tok_ratio = round((t_avg_tok - b_avg_tok) / b_avg_tok, 4)
+        if (
+            tok_ratio > max_token_increase_without_quality_gain
+            and qual_delta <= 0.0
+            and pass_delta <= 0.0
+        ):
+            reasons.append(
+                f"Token usage increased by {tok_ratio * 100:.1f}% without quality or pass-rate gain."
+            )
+
+    # shortcut: human approval gate remains mandatory before activation
+    return SkillAbBenchmarkReport(
+        skill_id=skill_id,
+        version=version,
+        holdout_size=holdout_size,
+        min_holdout=req_holdout,
+        baseline_pass_rate=b_pass,
+        treatment_pass_rate=t_pass,
+        pass_rate_delta=pass_delta,
+        baseline_avg_quality=b_qual,
+        treatment_avg_quality=t_qual,
+        quality_delta=qual_delta,
+        baseline_avg_tokens=b_avg_tok,
+        treatment_avg_tokens=t_avg_tok,
+        token_delta_ratio=tok_ratio,
+        recommend_approval=(len(reasons) == 0),
+        auto_approved=False,
+        reasons=reasons,
     )

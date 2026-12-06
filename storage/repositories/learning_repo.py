@@ -59,6 +59,11 @@ def _row_to_experience(row: sqlite3.Row) -> LearningExperienceRecord:
         telemetry_status=row["telemetry_status"],
         artifact_ids=json.loads(row["artifact_ids_json"] or "[]"),
         evidence_ids=json.loads(row["evidence_ids_json"] or "[]"),
+        execution_evidence_mode=(
+            row["execution_evidence_mode"]
+            if "execution_evidence_mode" in row.keys() and row["execution_evidence_mode"]
+            else "single_turn_synthesis"
+        ),
         created_at=datetime.fromisoformat(row["created_at"]),
     )
 
@@ -133,6 +138,11 @@ def _row_to_campaign_task(row: sqlite3.Row) -> LearningCampaignTaskRecord:
         prompt=row["prompt"],
         expected_outputs=json.loads(row["expected_outputs_json"] or "[]"),
         acceptance_criteria=json.loads(row["acceptance_criteria_json"] or "[]"),
+        execution_evidence_mode=(
+            row["execution_evidence_mode"]
+            if "execution_evidence_mode" in row.keys() and row["execution_evidence_mode"]
+            else "single_turn_synthesis"
+        ),
         status=row["status"],
         attempt_count=int(row["attempt_count"] or 0),
         runtime_task_id=row["runtime_task_id"],
@@ -185,8 +195,8 @@ class SQLiteLearningRepository(LearningRepositoryPort):
                         capability_tags_json, tools_used_json, skills_invoked_json,
                         error_signatures_json, summary, lessons_json, retry_count,
                         duration_ms, total_tokens, actual_cost_usd, telemetry_status,
-                        artifact_ids_json, evidence_ids_json, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        artifact_ids_json, evidence_ids_json, execution_evidence_mode, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         record.experience_id,
@@ -216,6 +226,7 @@ class SQLiteLearningRepository(LearningRepositoryPort):
                         record.telemetry_status,
                         json.dumps(record.artifact_ids, ensure_ascii=False),
                         json.dumps(record.evidence_ids, ensure_ascii=False),
+                        record.execution_evidence_mode,
                         record.created_at.isoformat(),
                     ),
                 )
@@ -459,10 +470,10 @@ class SQLiteLearningRepository(LearningRepositoryPort):
                     INSERT INTO learning_campaign_tasks (
                         campaign_task_id, campaign_id, wave_number, sequence_index, stage,
                         department, capability_id, dedup_fingerprint, title, prompt,
-                        expected_outputs_json, acceptance_criteria_json, status,
+                        expected_outputs_json, acceptance_criteria_json, execution_evidence_mode, status,
                         attempt_count, runtime_task_id, experience_id, skill_id,
                         outcome_summary, tokens_used, error_message, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         task.campaign_task_id,
@@ -477,6 +488,7 @@ class SQLiteLearningRepository(LearningRepositoryPort):
                         task.prompt,
                         json.dumps(task.expected_outputs, ensure_ascii=False),
                         json.dumps(task.acceptance_criteria, ensure_ascii=False),
+                        task.execution_evidence_mode,
                         task.status,
                         task.attempt_count,
                         task.runtime_task_id,

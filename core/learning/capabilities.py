@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import hashlib
 import logging
 from typing import Any, Callable, Sequence
 
@@ -14,11 +15,60 @@ from core.learning.models import (
     CapabilityGapReason,
     CapabilityRecord,
     CapabilityStatus,
+    LearningExperienceRecord,
     LearningRepositoryPort,
     utc_now,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def qualifies_for_mastered(
+    records: Sequence[LearningExperienceRecord],
+    *,
+    target_pass_rate: float = 0.8,
+    window_size: int = 5,
+    min_distinct_prompts: int = 2,
+    require_tool_grounded: bool = True,
+) -> tuple[bool, float, str]:
+    """Check whether recent runs satisfy sliding-window, prompt diversity, and tool-grounded transfer criteria."""
+    ordered = sorted(records, key=lambda r: r.created_at, reverse=True)
+    window = ordered[: max(1, int(window_size))]
+    if not window:
+        return (False, 0.0, "No experience records available.")
+
+    passing = [r for r in window if r.classification in {"SUCCESSFUL", "RECOVERED"}]
+    pass_rate = round(len(passing) / len(window), 4)
+    distinct_hashes = {
+        hashlib.sha256(" ".join((r.summary or r.task_id).lower().split()).encode("utf-8")).hexdigest()
+        for r in passing
+    }
+    req_distinct = max(1, int(min_distinct_prompts))
+    if len(passing) < req_distinct or len(distinct_hashes) < req_distinct:
+        return (
+            False,
+            pass_rate,
+            f"Need >= {req_distinct} distinct passing scenarios (found {len(distinct_hashes)}).",
+        )
+    if pass_rate < target_pass_rate:
+        return (
+            False,
+            pass_rate,
+            f"Sliding-window pass rate {pass_rate:.4f} is below target {target_pass_rate:.4f}.",
+        )
+    if require_tool_grounded and not any(
+        r.execution_evidence_mode == "tool_grounded" for r in passing
+    ):
+        return (
+            False,
+            pass_rate,
+            "At least one passing run must have execution_evidence_mode='tool_grounded'.",
+        )
+    return (
+        True,
+        pass_rate,
+        f"Qualified for MASTERED ({len(distinct_hashes)} distinct scenarios, pass_rate={pass_rate:.4f}).",
+    )
 
 # Curated multi-domain curriculum across Levels 1-7 mapped to the 9 existing departments.
 DEFAULT_CURRICULUM_SPECS: tuple[dict[str, Any], ...] = (
@@ -440,7 +490,15 @@ class CapabilityRegistryService:
             elif provider_info and not ready_providers:
                 next_status = "MISSING_MODEL_CAPABILITY"
                 next_gap = "MODEL_GAP"
-            elif cap.transfer_score is not None and cap.transfer_score >= cap.target_pass_rate and len(verified_exps) >= 2:
+            elif cap.status == "MASTERED":
+                # shortcut: keep historical MASTERED badges intact while requiring tool_grounded transfer for new promotions
+                next_status = "MASTERED"
+                next_gap = "NONE"
+            elif (
+                cap.transfer_score is not None
+                and cap.transfer_score >= cap.target_pass_rate
+                and qualifies_for_mastered(cap_exps, target_pass_rate=cap.target_pass_rate)[0]
+            ):
                 next_status = "MASTERED"
                 next_gap = "NONE"
             elif (linked_approved or (cap.current_score is not None and cap.current_score >= cap.target_pass_rate)) and verified_exps:

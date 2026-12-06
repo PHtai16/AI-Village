@@ -80,6 +80,8 @@ SkillCompatibilityStatus = Literal[
 
 CapabilityLevel = Literal[1, 2, 3, 4, 5, 6, 7]
 
+ExecutionEvidenceMode = Literal["single_turn_synthesis", "tool_grounded"]
+
 
 def utc_now() -> datetime:
     """Return the current UTC timestamp."""
@@ -123,6 +125,7 @@ class LearningExperienceRecord(BaseModel):
     telemetry_status: str = "UNAVAILABLE_FROM_PROVIDER"
     artifact_ids: list[str] = Field(default_factory=list)
     evidence_ids: list[str] = Field(default_factory=list)
+    execution_evidence_mode: ExecutionEvidenceMode = "single_turn_synthesis"
     created_at: datetime = Field(default_factory=utc_now)
 
 
@@ -224,6 +227,7 @@ class LearningCampaignTaskRecord(BaseModel):
     prompt: str
     expected_outputs: list[str] = Field(default_factory=list)
     acceptance_criteria: list[str] = Field(default_factory=list)
+    execution_evidence_mode: ExecutionEvidenceMode = "single_turn_synthesis"
     status: CampaignTaskStatus = "PENDING"
     attempt_count: int = Field(default=0, ge=0)
     runtime_task_id: str | None = None

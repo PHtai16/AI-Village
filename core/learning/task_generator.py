@@ -10,6 +10,7 @@ from core.learning.capabilities import CapabilityRegistryService
 from core.learning.models import (
     CampaignStage,
     CapabilityRecord,
+    ExecutionEvidenceMode,
     LearningCampaignTaskRecord,
     LearningRepositoryPort,
     utc_now,
@@ -21,6 +22,34 @@ _EXECUTION_BUDGET_RULE = (
     "Do NOT call read_file, search_web, run_command, or scan unrelated files inside this turn; "
     "the coordinator automatically writes and hashes your Markdown output inside workspace/{{task_id}}/outputs/."
 )
+
+_TOOL_GROUNDED_RULE = (
+    "Tool-grounded verification contract (least-privilege): Stay bounded inside workspace/{{task_id}}/ "
+    "and use at most max_tool_calls <= 8 tool calls to write/verify deliverables, run deterministic Python/pytest "
+    "checks, and record observed exit codes, stdout summaries, and artifact SHA-256 checksums verbatim "
+    "without fabricating results or mutating files outside workspace/{{task_id}}/."
+)
+
+_CAPABILITY_SPECIFIC_SPECS: dict[str, dict[str, Any]] = {
+    "it_reliability_recovery": {
+        "outputs": ["workspace/{task_id}/outputs/reliability_recovery.md"],
+        "criteria": [
+            "Prevent duplicate writes using deterministic idempotency keys across retries.",
+            "Include safe SQLite WAL checkpoint (PRAGMA wal_checkpoint(TRUNCATE)) and busy-timeout handling.",
+            "Define deterministic crash recovery for stuck PROCESSING tasks grounded in Knowledge Vault knw_f31a055013054071.",
+        ],
+        "prompt_template": (
+            "[Learning Practice - {cap_id} ({stage})]\n"
+            "Design and verify a reliability & crash-recovery runbook + Python implementation inside "
+            "workspace/{{task_id}}/outputs/reliability_recovery.md for capability '{cap_name}'.\n"
+            "Requirements: (1) deterministic idempotency key deduplication on retried task writes, "
+            "(2) SQLite WAL checkpoint (`PRAGMA wal_checkpoint(TRUNCATE)`) and lock-timeout hygiene, "
+            "(3) deterministic startup recovery transitions for orphaned PROCESSING tasks back to RECOVERED/FAILED, "
+            "and (4) explicitly ground the design in Knowledge Vault reference knw_f31a055013054071.\n"
+            + _EXECUTION_BUDGET_RULE
+        ),
+    },
+}
 
 # Concise domain-grounded task generators per department ensuring isolated outputs inside workspace/{task_id}/outputs/.
 _DEPT_STAGE_SPECS: dict[str, dict[str, Any]] = {
@@ -515,11 +544,16 @@ class AutonomousTaskGenerator:
     ) -> list[LearningCampaignTaskRecord]:
         """Generate bounded, deduplicated tasks across priority non-mastered capabilities."""
         now = timestamp or utc_now()
-        clean_track = (
-            "academic_research"
-            if str(track or "").strip().lower() in {"academic", "academic_research"}
-            else "standard"
-        )
+        raw_track = str(track or "").strip().lower()
+        if raw_track in {"academic", "academic_research"}:
+            clean_track = "academic_research"
+            evidence_mode: ExecutionEvidenceMode = "single_turn_synthesis"
+        elif raw_track in {"tool_grounded", "tool-grounded"}:
+            clean_track = "tool_grounded"
+            evidence_mode = "tool_grounded"
+        else:
+            clean_track = "standard"
+            evidence_mode = "single_turn_synthesis"
         existing_tasks = self._repo.list_campaign_tasks(campaign_id)
         existing_fps = {t.dedup_fingerprint for t in existing_tasks}
         next_seq = max((t.sequence_index for t in existing_tasks), default=-1) + 1
@@ -541,29 +575,44 @@ class AutonomousTaskGenerator:
                 "RESEARCH" if clean_track == "academic_research" else _choose_stage_for_capability(cap)
             )
             variant = (cap.practice_count // 2) + 1
-            fp_variant = (
-                f"acq:{clean_track}:v{variant}"
-                if clean_track == "academic_research"
-                else f"v{variant}"
-            )
+            if clean_track == "academic_research":
+                fp_variant = f"acq:{clean_track}:v{variant}"
+            elif clean_track == "tool_grounded":
+                fp_variant = f"tg:{clean_track}:v{variant}"
+            else:
+                fp_variant = f"v{variant}"
             fp = self._fingerprint(cap.capability_id, stage, fp_variant)
             if fp in existing_fps:
-                fallback_var = (
-                    f"acq:{clean_track}:w{wave_number}_s{next_seq}"
-                    if clean_track == "academic_research"
-                    else f"w{wave_number}_s{next_seq}"
-                )
+                if clean_track == "academic_research":
+                    fallback_var = f"acq:{clean_track}:w{wave_number}_s{next_seq}"
+                elif clean_track == "tool_grounded":
+                    fallback_var = f"tg:{clean_track}:w{wave_number}_s{next_seq}"
+                else:
+                    fallback_var = f"w{wave_number}_s{next_seq}"
                 fp = self._fingerprint(cap.capability_id, stage, fallback_var)
                 if fp in existing_fps:
                     continue
             spec_table = _ACADEMIC_RESEARCH_SPECS if clean_track == "academic_research" else _DEPT_STAGE_SPECS
-            spec = spec_table.get(cap.department, spec_table["it"])
-            prompt = str(spec["prompt_template"]).format(
+            if clean_track in {"standard", "tool_grounded"} and cap.capability_id in _CAPABILITY_SPECIFIC_SPECS:
+                spec = _CAPABILITY_SPECIFIC_SPECS[cap.capability_id]
+            else:
+                spec = spec_table.get(cap.department, spec_table["it"])
+            raw_template = str(spec["prompt_template"])
+            if clean_track == "tool_grounded":
+                raw_template = raw_template.replace(_EXECUTION_BUDGET_RULE, _TOOL_GROUNDED_RULE).replace(
+                    _ACADEMIC_RESEARCH_RULE, _TOOL_GROUNDED_RULE
+                )
+            prompt = raw_template.format(
                 cap_id=cap.capability_id,
                 cap_name=cap.name,
                 stage=stage,
             )
-            title_tag = "ACADEMIC RESEARCH" if clean_track == "academic_research" else stage
+            if clean_track == "academic_research":
+                title_tag = "ACADEMIC RESEARCH"
+            elif clean_track == "tool_grounded":
+                title_tag = f"{stage} [TOOL-GROUNDED]"
+            else:
+                title_tag = stage
             generated.append(
                 LearningCampaignTaskRecord(
                     campaign_id=campaign_id,
@@ -577,6 +626,7 @@ class AutonomousTaskGenerator:
                     prompt=prompt,
                     expected_outputs=list(spec["outputs"]),
                     acceptance_criteria=list(spec["criteria"]),
+                    execution_evidence_mode=evidence_mode,
                     status="PENDING",
                     created_at=now,
                     updated_at=now,

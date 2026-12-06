@@ -12,6 +12,7 @@ from core.departments.process_models import PatternAnalysisRequest
 from core.governance.models import TrustedAuthContext, actor_kind_to_event_source
 from core.learning.capabilities import CapabilityRegistryService
 from core.learning.models import (
+    ExecutionEvidenceMode,
     ExperienceClassification,
     LearningExperienceRecord,
     LearningRepositoryPort,
@@ -73,6 +74,7 @@ class ExperienceCaptureService:
         duration_ms: int | None = None,
         campaign_id: str | None = None,
         campaign_task_id: str | None = None,
+        execution_evidence_mode: ExecutionEvidenceMode = "single_turn_synthesis",
         auth_context: TrustedAuthContext,
         timestamp: datetime | None = None,
         auto_analyze_threshold: int = 3,
@@ -241,6 +243,7 @@ class ExperienceCaptureService:
             telemetry_status=telemetry_status,
             artifact_ids=artifact_ids,
             evidence_ids=evidence_ids,
+            execution_evidence_mode=execution_evidence_mode,
             created_at=now,
         )
 

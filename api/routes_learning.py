@@ -231,6 +231,7 @@ def execute_campaign_task_via_coordinator(
             error_message=res.error_message,
             campaign_id=camp.campaign_id,
             campaign_task_id=task_item.campaign_task_id,
+            execution_evidence_mode=task_item.execution_evidence_mode,
             auth_context=auth,
             auto_analyze_threshold=camp.limits.min_pattern_occurrences,
         )
@@ -921,6 +922,38 @@ def create_learning_router(
                 skill_id=skill_id,
                 auth_context=auth,
             )
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.get("/skills/{skill_id}/benchmark")
+    def get_skill_benchmark(skill_id: str, request: Request, version: str | None = None) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "knowledge.read", f"skill:{skill_id}:benchmark")
+            ptr = c.skill_service.get_active_pointer(skill_id)
+            active_version = ptr.active_version if ptr else None
+            if version:
+                records = c.skill_service.list_benchmarks(skill_id, version)
+            else:
+                pkgs = c.skill_service.list_packages(skill_id=skill_id)
+                by_id: dict[str, Any] = {}
+                for pkg in pkgs:
+                    for rec in c.skill_service.list_benchmarks(skill_id, pkg.version):
+                        by_id[rec.benchmark_id] = rec
+                records = list(by_id.values())
+            serialized = sorted(
+                (rec.model_dump(mode="json") for rec in records),
+                key=lambda item: (str(item.get("recorded_at") or ""), str(item.get("benchmark_id") or "")),
+                reverse=True,
+            )
+            return {
+                "skill_id": skill_id,
+                "active_version": active_version,
+                "requested_version": version,
+                "benchmark_count": len(serialized),
+                "latest": serialized[0] if serialized else None,
+                "benchmarks": serialized,
+            }
         except Exception as exc:
             raise map_domain_exception(exc) from exc
 

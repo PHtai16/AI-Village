@@ -29,7 +29,12 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "SkillCompatibilityRecord": ("core.learning.models", "SkillCompatibilityRecord"),
     "SkillCompatibilityStatus": ("core.learning.models", "SkillCompatibilityStatus"),
     "AutonomousTaskGenerator": ("core.learning.task_generator", "AutonomousTaskGenerator"),
+    "ExecutionEvidenceMode": ("core.learning.models", "ExecutionEvidenceMode"),
+    "SkillAbBenchmarkReport": ("core.learning.skill_factory", "SkillAbBenchmarkReport"),
+    "SkillAbRunSample": ("core.learning.skill_factory", "SkillAbRunSample"),
     "SkillFactoryOrchestrator": ("core.learning.skill_factory", "SkillFactoryOrchestrator"),
+    "evaluate_ab_benchmark": ("core.learning.skill_factory", "evaluate_ab_benchmark"),
+    "qualifies_for_mastered": ("core.learning.capabilities", "qualifies_for_mastered"),
 }
 
 __all__ = sorted(_EXPORTS.keys())
