@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 import re
 import shutil
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -61,8 +61,47 @@ class PreparedSlotContext(BaseModel):
     slot_dir: Path
     skills_dir: Path
     projected_skills: list[str] = Field(default_factory=list)
+    eligible_skills_count: int = 0
     deny_rules: list[str] = Field(default_factory=list)
     binding: RoleSkillBinding
+
+
+def select_skills_for_step(
+    candidates: Sequence[str],
+    *,
+    query_text: str,
+    pinned_skills: Sequence[str] = (),
+    max_skills: int = 3,
+    summaries: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Select pinned skills plus top relevance-scored candidates capped at ``max_skills``."""
+    selected: list[str] = []
+    seen: set[str] = set()
+    for raw in pinned_skills:
+        cleaned = str(raw).strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            selected.append(cleaned)
+
+    if max_skills <= 0 or len(selected) >= max_skills:
+        return selected
+
+    q_tokens = set(re.findall(r"[a-z0-9]{2,}", (query_text or "").lower()))
+    remaining = [str(c).strip() for c in candidates if str(c).strip() and str(c).strip() not in seen]
+    scored: list[tuple[int, int, str]] = []
+    for idx, name in enumerate(remaining):
+        haystack = f"{name.replace('-', ' ').replace('_', ' ')} {(summaries or {}).get(name, '')}".lower()
+        c_tokens = set(re.findall(r"[a-z0-9]{2,}", haystack))
+        overlap = len(q_tokens & c_tokens) if q_tokens else 0
+        scored.append((-overlap, idx, name))
+    scored.sort()
+
+    for _, _, name in scored:
+        if len(selected) >= max_skills:
+            break
+        seen.add(name)
+        selected.append(name)
+    return selected
 
 
 @lru_cache(maxsize=1)
@@ -292,6 +331,9 @@ class AntigravitySkillBridge:
         approved_mcps: Sequence[str] = (),
         extra_deny_rules: Sequence[str] = (),
         extra_skills: Sequence[str] = (),
+        query_text: str | None = None,
+        pinned_skills: Sequence[str] = (),
+        max_skills: int | None = None,
     ) -> PreparedSlotContext:
         """Prepare ``slot_dir/.agents/skills/`` for a role without touching host ``.gemini/`` or ``.git/``."""
         target_slot = Path(slot_dir)
@@ -305,9 +347,24 @@ class AntigravitySkillBridge:
             approved_mcps=approved_mcps,
             extra_skills=extra_skills,
         )
+        eligible_count = len(binding.resolved_skill_dirs)
+        target_dirs = binding.resolved_skill_dirs
+        if max_skills is not None and query_text is not None:
+            summaries = {
+                name: _read_skill_summary(src_dir / "SKILL.md", name)[1]
+                for name, src_dir in target_dirs.items()
+            }
+            chosen = select_skills_for_step(
+                list(target_dirs.keys()),
+                query_text=query_text,
+                pinned_skills=pinned_skills or extra_skills,
+                max_skills=max_skills,
+                summaries=summaries,
+            )
+            target_dirs = {name: target_dirs[name] for name in chosen if name in target_dirs}
 
         projected: list[str] = []
-        for skill_name, src_dir in binding.resolved_skill_dirs.items():
+        for skill_name, src_dir in target_dirs.items():
             dest_dir = skills_dir / skill_name
             skill_md = src_dir / "SKILL.md"
             try:
@@ -345,6 +402,7 @@ class AntigravitySkillBridge:
             slot_dir=target_slot,
             skills_dir=skills_dir,
             projected_skills=projected,
+            eligible_skills_count=eligible_count,
             deny_rules=merged_rules,
             binding=binding,
         )
@@ -359,4 +417,5 @@ __all__ = [
     "extract_slash_skill_names",
     "load_r1_specialist_manifests",
     "mcp_deny_rule",
+    "select_skills_for_step",
 ]

@@ -257,6 +257,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_col.add_argument("--no-wait", action="store_true", help="Return immediately after submitting collaboration DAG.")
     p_col.add_argument("--sync", action="store_true", help="Execute synchronously in one HTTP call.")
     p_col.add_argument("--poll-interval", type=float, default=5.0, help="Polling interval in seconds (default: 5.0).")
+    p_col.add_argument("--timeout", type=float, default=600.0, help="Step/pipeline timeout in seconds (1..3600, default: 600.0).")
 
     return parser
 
@@ -269,6 +270,8 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     """Execute one learning CLI subcommand cleanly and print JSON summary."""
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+    if hasattr(args, "timeout") and not (1.0 <= float(args.timeout) <= 3600.0):
+        raise ValueError("--timeout must be between 1.0 and 3600.0 seconds.")
 
     if not args.direct:
         if args.command == "assess":
@@ -568,6 +571,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             from core.learning.task_generator import get_collaboration_scenario
             from core.runtime.pipeline import PipelineExecutionRequest, PipelineStepInput
 
+            step_timeout = min(float(args.timeout), 3600.0)
             tpl = get_collaboration_scenario(args.scenario)
             steps = [
                 PipelineStepInput(
@@ -580,7 +584,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                     allowed_write_paths=[str(o) for o in item["expected_outputs"]],
                     acceptance_criteria=[str(cr) for cr in item["acceptance_criteria"]],
                     proposed_agent_ids=[str(item["agent_id"])],
-                    timeout_seconds=600.0,
+                    timeout_seconds=step_timeout,
                 )
                 for item in tpl["steps"]
             ]
@@ -594,7 +598,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                     auto_meeting=bool(args.auto_meeting),
                     safe_retry=False,
                     max_retries=0,
-                    timeout_seconds=600.0,
+                    timeout_seconds=step_timeout,
                     auth_context=auth,
                 )
             )

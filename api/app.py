@@ -61,6 +61,7 @@ def create_api_app(
     auth_resolver: Callable[[Request], Any] | None = None,
     static_ui_dir: Path | None = None,
     owns_container: bool | None = None,
+    warm_probe_engines: bool = False,
 ) -> FastAPI:
     """Create the complete Phase 12 FastAPI application serving Mission Control API, SSE, and optional UI."""
     resolved_owns = owns_container if owns_container is not None else (container is None)
@@ -83,6 +84,29 @@ def create_api_app(
         _get_container()
         stop_tick = threading.Event()
         tick_thread: threading.Thread | None = None
+        if warm_probe_engines:
+
+            def _warm_probe_loop() -> None:
+                # shortcut: daemon thread avoids blocking startup; relies on adapter probe timeout
+                cont = state_holder.get("container")
+                if cont is None:
+                    return
+                try:
+                    from core.governance.models import TrustedAuthContext
+
+                    warm_auth = TrustedAuthContext(
+                        actor_id="core.master",
+                        actor_kind="master_agent",
+                        auth_source="application_boundary",
+                        authenticated=True,
+                        allowed_actions=["*"],
+                        allowed_tools=[],
+                    )
+                    cont.read_service.list_engine_statuses(warm_auth, run_health_check=True)
+                except Exception as exc:
+                    logger.warning("Startup warm engine probe skipped: %s", exc)
+
+            threading.Thread(target=_warm_probe_loop, name="aiv-warm-probe", daemon=True).start()
         if os.getenv("AI_VILLAGE_ENABLE_SCHEDULE_TICK") == "1":
 
             def _scheduler_tick_loop() -> None:
@@ -190,4 +214,7 @@ def create_default_app() -> FastAPI:
     from api.launcher import load_dotenv_safe
 
     load_dotenv_safe(REPO_ROOT / ".env")
-    return create_api_app(overrides=ApplicationOverrides(run_process_reconciler_on_startup=True))
+    return create_api_app(
+        overrides=ApplicationOverrides(run_process_reconciler_on_startup=True),
+        warm_probe_engines=True,
+    )

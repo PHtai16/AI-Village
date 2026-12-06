@@ -170,7 +170,7 @@ def test_knowledge_search_filters_permissions_before_ranking(tmp_path: Path) -> 
             auth_context=w2,
             timestamp=_utc(4),
         )
-        assert res_w2.search_mode == "metadata_keyword"
+        assert res_w2.search_mode == "fts5_bm25"
         assert res_w2.semantic_search_enabled is False
         assert [h.entry.knowledge_id for h in res_w2.hits] == [k_global.knowledge_id]
         assert FAKE_TOKEN not in res_w2.hits[0].entry.content_markdown

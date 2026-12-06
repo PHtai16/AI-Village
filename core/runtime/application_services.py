@@ -1266,11 +1266,16 @@ class ApplicationReadService:
                     if not conn.enabled
                     else "Configured on disk; health probe has not been run yet."
                 )
+                resolved_adapter = conn.adapter_id
+                if resolved_adapter is None:
+                    adapter_obj = self._provider_manager._resolve_adapter_for_connection(conn)
+                    if adapter_obj is not None:
+                        resolved_adapter = adapter_obj.adapter_id
                 out.append(
                     EngineStatusItemDTO(
                         connection_id=conn.connection_id,
                         provider_id=conn.provider_id,
-                        adapter_id=conn.adapter_id,
+                        adapter_id=resolved_adapter,
                         status=status,
                         enabled=conn.enabled,
                         active_sessions=active_by_conn.get(conn.connection_id, 0),

@@ -197,12 +197,13 @@ class KnowledgeSearchHit(BaseModel):
 
 
 class KnowledgeSearchResult(BaseModel):
-    """Deterministic metadata/keyword search outcome without unimplemented vector claims."""
+    """Ranked FTS5/metadata search outcome with honest semantic_search_enabled flag."""
 
     model_config = ConfigDict(extra="forbid")
 
     query_text: str
-    search_mode: Literal["metadata_keyword"] = "metadata_keyword"
-    semantic_search_enabled: Literal[False] = False
+    search_mode: Literal["metadata_keyword", "fts5_bm25", "hybrid_fts5_vector"] = "metadata_keyword"
+    # shortcut: vector RRF deferred until a local embedding backend is configured
+    semantic_search_enabled: bool = False
     total_hits: int = Field(ge=0)
     hits: list[KnowledgeSearchHit] = Field(default_factory=list)

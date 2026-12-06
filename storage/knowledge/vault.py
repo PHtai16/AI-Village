@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 import hashlib
 import json
+import math
+import re
 import sqlite3
 from typing import Any
 
@@ -33,6 +35,12 @@ from storage.repositories.sqlite_store import SQLiteRepositoryStore
 
 def _dumps(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _build_fts5_match_query(raw_text: str) -> str | None:
+    """Extract alphanumeric Unicode tokens as quoted FTS5 literals to prevent syntax injection."""
+    tokens = re.findall(r"[^\W_]+", raw_text or "", flags=re.UNICODE)
+    return " ".join(f'"{tok}"' for tok in tokens) if tokens else None
 
 
 def _event_actor(auth: TrustedAuthContext) -> str | None:
@@ -480,6 +488,70 @@ class EvidenceAndKnowledgeService:
 
         terms = [tok.lower() for tok in query.query_text.split() if tok.strip()]
         hits: list[KnowledgeSearchHit] = []
+        if terms:
+            match_expr = _build_fts5_match_query(query.query_text)
+            if match_expr is not None:
+                authorized_by_id = {e.knowledge_id: e for e in authorized}
+                if not authorized_by_id:
+                    return KnowledgeSearchResult(
+                        query_text=query.query_text,
+                        search_mode="fts5_bm25",
+                        semantic_search_enabled=False,
+                        total_hits=0,
+                        hits=[],
+                    )
+                try:
+                    # shortcut: unicode61 remove_diacritics 2 folds Vietnamese vowel/tone marks; đ/d folding deferred
+                    with self._store.open_connection() as conn:
+                        fts_rows = conn.execute(
+                            """
+                            SELECT knowledge_id,
+                                   bm25(knowledge_fts, 0.0, 3.0, 2.5, 1.5, 1.0, 0.5, 0.5) AS rank
+                            FROM knowledge_fts
+                            WHERE knowledge_fts MATCH ?;
+                            """,
+                            (match_expr,),
+                        ).fetchall()
+                    for row in fts_rows:
+                        kid = str(row["knowledge_id"])
+                        entry = authorized_by_id.get(kid)
+                        if entry is None:
+                            continue
+                        rank = float(row["rank"])
+                        score = round(10.0 / (1.0 + math.exp(max(-20.0, min(20.0, rank)))), 6)
+                        matched: set[str] = set()
+                        title_l = entry.title.lower()
+                        tags_l = " ".join(entry.tags).lower()
+                        meta_l = _dumps(entry.metadata).lower()
+                        body_l = entry.content_markdown.lower()
+                        for term in terms:
+                            if term in title_l:
+                                matched.add("title")
+                            if term in tags_l:
+                                matched.add("tags")
+                            if term in meta_l:
+                                matched.add("metadata")
+                            if term in body_l:
+                                matched.add("content_markdown")
+                        hits.append(
+                            KnowledgeSearchHit(
+                                entry=entry,
+                                score=score,
+                                matched_fields=sorted(matched) if matched else ["fts5"],
+                            )
+                        )
+                    hits.sort(key=lambda h: (-h.score, h.entry.title))
+                    bounded = hits[: query.limit]
+                    return KnowledgeSearchResult(
+                        query_text=query.query_text,
+                        search_mode="fts5_bm25",
+                        semantic_search_enabled=False,
+                        total_hits=len(hits),
+                        hits=bounded,
+                    )
+                except sqlite3.OperationalError:
+                    hits.clear()
+
         for entry in authorized:
             if not terms:
                 hits.append(KnowledgeSearchHit(entry=entry, score=1.0, matched_fields=["metadata"]))

@@ -105,6 +105,7 @@ from core.tasks.transitions import (
     TransitionContext,
 )
 from engines.antigravity.diagnostics import redact_secrets
+from engines.antigravity.skill_bridge import select_skills_for_step
 from engines.provider_manager import ProviderManagementService
 
 logger = logging.getLogger(__name__)
@@ -121,6 +122,49 @@ def _resolve_step_workspace_scope(task_id: str, step: PlanStepSpec) -> str:
         if expanded:
             return expanded
     return f"workspace/{task_id}/outputs"
+
+
+def _assemble_compact_step_context(
+    *,
+    task_title: str | None,
+    task_description: str | None,
+    step_description: str | None,
+    step_extra: str | None,
+    handoff_summaries: list[str],
+    retry_note: str | None,
+    track: str = "standard",
+) -> str | None:
+    """Assemble a deduplicated, budget-capped step context preserving retry and handoff notes."""
+    is_academic = track == "academic_research"
+    total_cap = 7500 if is_academic else 4500
+    brief_cap = 2200 if is_academic else 1200
+    extra_cap = 2600 if is_academic else 1500
+
+    title_s = (task_title or "").strip()
+    desc_s = (task_description or "").strip()
+    step_desc_s = (step_description or "").strip()
+
+    head_parts: list[str] = []
+    if desc_s and desc_s != step_desc_s:
+        brief_text = f"TASK_TITLE: {title_s}\nTASK_BRIEF:\n{desc_s[:brief_cap]}".strip()
+        head_parts.append(brief_text)
+    elif title_s:
+        head_parts.append(f"TASK_TITLE: {title_s}")
+    if step_extra and str(step_extra).strip():
+        head_parts.append(str(step_extra).strip()[:extra_cap])
+
+    tail_parts = [str(item).strip() for item in handoff_summaries if str(item).strip()]
+    if retry_note and str(retry_note).strip():
+        tail_parts.append(str(retry_note).strip())
+
+    tail_text = "\n\n".join(tail_parts)
+    head_text = "\n\n".join(head_parts)
+    if tail_text and head_text:
+        head_budget = max(200, total_cap - len(tail_text) - 2)
+        combined = f"{head_text[:head_budget]}\n\n{tail_text}".strip()
+    else:
+        combined = (head_text or tail_text).strip()
+    return combined[:total_cap] if combined else None
 
 
 def _to_transition_actor_kind(actor_kind: str) -> ActorTrustKind:
@@ -1131,12 +1175,14 @@ class ApplicationCoordinator:
         target_step_id: str,
         dep_artifacts: Sequence[str],
     ) -> str:
-        """Build a secret-scrubbed handoff summary containing up to 1000 chars of upstream output."""
+        """Build a secret-scrubbed handoff summary, compacting artifacts > 2000 chars into <= 1000 chars."""
         base = f"Step '{dep_id}' output handed off to '{target_step_id}'."
         metadata_repo = getattr(self._handoffs, "_metadata", None)
         if metadata_repo is None or not dep_artifacts:
             return base
         ws_root = self._config.workspace_root.resolve()
+        collected: list[tuple[str, str, str]] = []
+        total_raw_len = 0
         for art_id in dep_artifacts:
             try:
                 art = metadata_repo.get_artifact(art_id)
@@ -1149,12 +1195,36 @@ class ApplicationCoordinator:
                 raw = cand.read_text(encoding="utf-8", errors="replace").strip()
                 if not raw:
                     continue
-                excerpt = scrub_secret_text(raw[:4000])[:1000].strip()
-                if excerpt:
-                    return f"{base}\n\n[Upstream Deliverable Excerpt ({rel})]\n{excerpt}"[:1950]
+                sha = str(
+                    getattr(art, "content_sha256", None)
+                    or getattr(art, "sha256", None)
+                    or hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+                )[:16]
+                collected.append((rel, sha, raw))
+                total_raw_len += len(raw)
+                if len(collected) >= 3:
+                    break
             except Exception as exc:
                 logger.debug("Upstream handoff excerpt skipped for artifact '%s': %s", art_id, exc)
-        return base
+        if not collected:
+            return base
+        if total_raw_len <= 2000:
+            rel, sha, raw = collected[0]
+            excerpt = scrub_secret_text(raw[:1600]).strip()
+            return f"{base}\n\n[Upstream Deliverable Excerpt ({rel}, sha256:{sha})]\n{excerpt}"[:1950]
+
+        paths_str = ", ".join(rel for rel, _, _ in collected)
+        hashes_str = ", ".join(sha for _, sha, _ in collected)
+        first_excerpt = " ".join(scrub_secret_text(collected[0][2][:600]).split())
+        meta_tail = (
+            f"Artifacts: {paths_str}\n"
+            f"SHA-256: {hashes_str}\n"
+            "Verify next: Read referenced artifacts and verify acceptance criteria."
+        )
+        head_line = f"{base}\nConclusion: "
+        avail = max(80, 995 - len(head_line) - len(meta_tail) - 1)
+        compact = f"{head_line}{first_excerpt[:avail]}\n{meta_tail}"
+        return compact[:1000]
 
     def _run_step_handoffs(
         self,
@@ -2260,42 +2330,59 @@ class ApplicationCoordinator:
                             if attempt == 0
                             else f"step:{pending_run.run_id}:{step_id}:att{attempt}"
                         )
-                        step_brief_parts: list[str] = []
-                        if task.title or task.description:
-                            step_brief_parts.append(
-                                f"TASK_TITLE: {task.title or ''}\nTASK_BRIEF:\n{task.description or ''}".strip()
-                            )
-                        step_extra = getattr(step_cfg, "additional_context", None) if step_cfg else None
-                        if step_extra:
-                            step_brief_parts.append(str(step_extra))
-                        for pkg in handoff_pkgs:
-                            src_sum = getattr(pkg, "source_summary", None) if not isinstance(pkg, str) else pkg
-                            if src_sum:
-                                step_brief_parts.append(str(src_sum))
-                        retry_note = retry_notes_by_step.get(step_id)
-                        if retry_note:
-                            step_brief_parts.append(retry_note)
-                        combined_step_context = "\n\n".join(part for part in step_brief_parts if part).strip()[:8000] or None
+                        handoff_texts = [
+                            str(getattr(pkg, "source_summary", None) if not isinstance(pkg, str) else pkg)
+                            for pkg in handoff_pkgs
+                            if (getattr(pkg, "source_summary", None) if not isinstance(pkg, str) else pkg)
+                        ]
+                        track_name = (
+                            str(request.metadata.get("track") or "standard").strip()
+                            if isinstance(request.metadata, dict)
+                            else "standard"
+                        )
+                        combined_step_context = _assemble_compact_step_context(
+                            task_title=task.title,
+                            task_description=task.description,
+                            step_description=plan_step.description,
+                            step_extra=getattr(step_cfg, "additional_context", None) if step_cfg else None,
+                            handoff_summaries=handoff_texts,
+                            retry_note=retry_notes_by_step.get(step_id),
+                            track=track_name,
+                        )
 
-                        req_skills: list[str] = []
-                        raw_meta_skills = request.metadata.get("requested_skills") if isinstance(request.metadata, dict) else None
-                        if isinstance(raw_meta_skills, (list, tuple, set)):
-                            for sk in raw_meta_skills:
-                                clean_sk = str(sk).strip()
-                                if clean_sk and clean_sk not in req_skills:
-                                    req_skills.append(clean_sk)
+                        pinned_skills: list[str] = []
+                        if isinstance(request.metadata, dict):
+                            for meta_key in ("requested_skills", "pinned_skills"):
+                                raw_meta_skills = request.metadata.get(meta_key)
+                                items = (
+                                    [s.strip() for s in raw_meta_skills.split(",")]
+                                    if isinstance(raw_meta_skills, str)
+                                    else list(raw_meta_skills or ())
+                                    if isinstance(raw_meta_skills, (list, tuple, set))
+                                    else []
+                                )
+                                for sk in items:
+                                    clean_sk = str(sk).strip()
+                                    if clean_sk and clean_sk not in pinned_skills:
+                                        pinned_skills.append(clean_sk)
+                        discovered_skills: list[str] = []
                         if self._skill_discovery_fn is not None:
                             try:
                                 auto_skills = self._skill_discovery_fn(
                                     prompt=f"{task.title or ''} {request.prompt} {plan_step.title}",
                                     agent_id=agent_id,
                                 )
-                                for sk in auto_skills or ():
-                                    clean_sk = str(sk).strip()
-                                    if clean_sk and clean_sk not in req_skills:
-                                        req_skills.append(clean_sk)
+                                discovered_skills = [
+                                    str(sk).strip() for sk in (auto_skills or ()) if str(sk).strip()
+                                ]
                             except Exception as exc:
                                 logger.debug("Skill discovery skipped for step '%s': %s", step_id, exc)
+                        req_skills = select_skills_for_step(
+                            discovered_skills,
+                            query_text=f"{task.title or ''} {plan_step.title} {plan_step.description or ''}",
+                            pinned_skills=pinned_skills,
+                            max_skills=3,
+                        )
 
                         worker_req = WorkerExecutionRequest(
                             task_id=task.task_id,

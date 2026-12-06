@@ -405,15 +405,25 @@ class AntigravityEngineAdapter(EngineAdapter):
                     sk = str(item).strip()
                     if sk and sk not in extra_skills:
                         extra_skills.append(sk)
-            for sk in extract_slash_skill_names(request.prompt):
+            slash_skills = extract_slash_skill_names(request.prompt)
+            for sk in slash_skills:
                 if sk not in extra_skills:
                     extra_skills.append(sk)
+            raw_pinned = request.metadata.get("pinned_skills") or ()
+            pinned_list = list(slash_skills)
+            for item in (raw_pinned.split(",") if isinstance(raw_pinned, str) else raw_pinned):
+                cleaned_pin = str(item).strip()
+                if cleaned_pin and cleaned_pin not in pinned_list:
+                    pinned_list.append(cleaned_pin)
             prepared_slot = self._skill_bridge.prepare_slot_workspace(
                 ws_dir,
                 agent_id=agent_id_meta.strip(),
                 department=str(dept_meta).strip() if dept_meta else None,
                 approved_mcps=approved_mcps,
                 extra_skills=extra_skills,
+                query_text=f"{request.prompt} {request.context or ''}"[:2000],
+                pinned_skills=pinned_list,
+                max_skills=3,
             )
             extra_deny_rules = prepared_slot.deny_rules
 

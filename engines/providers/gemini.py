@@ -12,6 +12,7 @@ from typing import Any, Callable, Sequence
 import requests
 
 from engines.antigravity.diagnostics import redact_secrets
+from engines.antigravity.skill_bridge import select_skills_for_step
 from engines.connections import CredentialResolver, EngineConnectionRef, EnvCredentialResolver
 from engines.contract import (
     EngineAdapter,
@@ -504,6 +505,19 @@ class GoogleGeminiAdapter(EngineAdapter):
                 if isinstance(raw_sk, str)
                 else [str(s).strip() for s in (raw_sk or ()) if str(s).strip()]
             )
+            raw_pins = request.metadata.get("pinned_skills")
+            pinned = (
+                [s.strip() for s in raw_pins.split(",") if s.strip()]
+                if isinstance(raw_pins, str)
+                else [str(s).strip() for s in (raw_pins or ()) if str(s).strip()]
+            )
+            if len(sk_names) > 3:
+                sk_names = select_skills_for_step(
+                    sk_names,
+                    query_text=request.prompt,
+                    pinned_skills=pinned,
+                    max_skills=3,
+                )
             pairs: list[tuple[str, str]] = []
             for sname in sk_names:
                 try:
@@ -513,7 +527,7 @@ class GoogleGeminiAdapter(EngineAdapter):
                 if md:
                     pairs.append((sname, md))
                     injected_skills.append(sname)
-            extra_skill_context = build_skill_context_block(pairs)
+            extra_skill_context = build_skill_context_block(pairs, max_chars=4000)
 
         body = self._build_request_body(request, extra_skill_context=extra_skill_context)
         headers = {

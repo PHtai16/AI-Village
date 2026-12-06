@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import requests
 
 from engines.antigravity.diagnostics import redact_secrets
+from engines.antigravity.skill_bridge import select_skills_for_step
 from engines.catalog import OPENAI_COMPATIBLE_PROVIDER_SPECS, get_provider_catalog_entry
 from engines.connections import CredentialResolver, EngineConnectionRef, EnvCredentialResolver
 from engines.contract import (
@@ -77,7 +78,7 @@ def _extract_skill_context(
     request: EngineRequest,
     resolver: Callable[[str], str | None] | None,
 ) -> tuple[str, list[str]]:
-    """Resolve optional approved skill markdown blocks requested in metadata."""
+    """Resolve optional approved skill markdown blocks requested in metadata (capped at 3 unpinned)."""
     if resolver is None or not isinstance(request.metadata, dict):
         return "", []
     raw_sk = request.metadata.get("requested_skills")
@@ -85,6 +86,19 @@ def _extract_skill_context(
         sk_names = [s.strip() for s in raw_sk.split(",") if s.strip()]
     else:
         sk_names = [str(s).strip() for s in (raw_sk or ()) if str(s).strip()]
+    raw_pins = request.metadata.get("pinned_skills")
+    pinned = (
+        [s.strip() for s in raw_pins.split(",") if s.strip()]
+        if isinstance(raw_pins, str)
+        else [str(s).strip() for s in (raw_pins or ()) if str(s).strip()]
+    )
+    if len(sk_names) > 3:
+        sk_names = select_skills_for_step(
+            sk_names,
+            query_text=request.prompt,
+            pinned_skills=pinned,
+            max_skills=3,
+        )
     pairs: list[tuple[str, str]] = []
     injected: list[str] = []
     for name in sk_names:
@@ -95,7 +109,7 @@ def _extract_skill_context(
         if md:
             pairs.append((name, md))
             injected.append(name)
-    return build_skill_context_block(pairs), injected
+    return build_skill_context_block(pairs, max_chars=4000), injected
 
 
 def _parse_retry_after(headers: Any, raw_body: str) -> float | None:
