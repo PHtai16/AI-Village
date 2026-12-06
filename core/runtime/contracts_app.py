@@ -820,11 +820,14 @@ class ProviderConnectionSafeDTO(BaseModel):
     provider_id: str
     adapter_id: str | None = None
     display_name: str | None = None
+    endpoint_url: str | None = None
     default_model_id: str | None = None
+    enabled_models: list[str] = Field(default_factory=list)
     enabled: bool
     priority: int = Field(ge=0)
     quota_scope_note: str
     credential_status: Literal["CONFIGURED", "MISSING", "NOT_REQUIRED", "UNAVAILABLE"]
+    storage_kind: Literal["env_var", "memory_only", "not_required"] = "not_required"
     masked_identifier: str
     healthy: bool | None = None
     detail: str

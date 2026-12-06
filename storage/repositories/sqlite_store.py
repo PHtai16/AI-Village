@@ -253,6 +253,15 @@ def _row_to_connection(row: sqlite3.Row) -> ConnectionRef:
 def _row_to_engine_connection(row: sqlite3.Row) -> EngineConnectionRef:
     """Rehydrate and validate full non-secret ``EngineConnectionRef`` metadata."""
     keys = set(row.keys())
+    raw_enabled_models = row["enabled_models_json"] if "enabled_models_json" in keys else "[]"
+    parsed_enabled_models: list[str] = []
+    if isinstance(raw_enabled_models, str) and raw_enabled_models.strip():
+        try:
+            loaded_models = json.loads(raw_enabled_models)
+        except json.JSONDecodeError:
+            loaded_models = []
+        if isinstance(loaded_models, list):
+            parsed_enabled_models = [str(item) for item in loaded_models if str(item).strip()]
     return EngineConnectionRef.model_validate(
         {
             "connection_id": row["connection_id"],
@@ -264,6 +273,7 @@ def _row_to_engine_connection(row: sqlite3.Row) -> EngineConnectionRef:
             "credential_ref": row["credential_ref"],
             "endpoint_url": row["endpoint_url"] if "endpoint_url" in keys else None,
             "default_model_id": row["model_id"],
+            "enabled_models": parsed_enabled_models,
             "enabled": bool(int(row["enabled"])) if "enabled" in keys and row["enabled"] is not None else True,
             "priority": int(row["priority"]) if "priority" in keys and row["priority"] is not None else 100,
             "quota_scope_note": (
@@ -1345,8 +1355,8 @@ class SQLiteMetadataRepository:
                         INSERT INTO connections (
                             provider_id, connection_id, model_id, project_ref, credential_ref,
                             adapter_id, display_name, account_ref, endpoint_url, enabled,
-                            priority, quota_scope_note
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            priority, quota_scope_note, enabled_models_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(provider_id, connection_id) DO UPDATE SET
                             model_id = excluded.model_id,
                             project_ref = excluded.project_ref,
@@ -1357,7 +1367,8 @@ class SQLiteMetadataRepository:
                             endpoint_url = excluded.endpoint_url,
                             enabled = excluded.enabled,
                             priority = excluded.priority,
-                            quota_scope_note = excluded.quota_scope_note;
+                            quota_scope_note = excluded.quota_scope_note,
+                            enabled_models_json = excluded.enabled_models_json;
                         """,
                         (
                             validated.provider_id,
@@ -1372,6 +1383,7 @@ class SQLiteMetadataRepository:
                             1 if validated.enabled else 0,
                             validated.priority,
                             validated.quota_scope_note,
+                            json.dumps(validated.enabled_models, ensure_ascii=False),
                         ),
                     )
                 except sqlite3.Error as exc:

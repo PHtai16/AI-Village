@@ -187,4 +187,7 @@ def _default_config_from_env() -> ApplicationConfig:
 
 def create_default_app() -> FastAPI:
     """ASGI entrypoint factory for ``uvicorn api.app:create_default_app --factory``."""
+    from api.launcher import load_dotenv_safe
+
+    load_dotenv_safe(REPO_ROOT / ".env")
     return create_api_app(overrides=ApplicationOverrides(run_process_reconciler_on_startup=True))

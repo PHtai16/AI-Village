@@ -139,6 +139,9 @@ export const apiClient = {
     return requestJson(`/api/v1/resources/usage${qs ? `?${qs}` : ''}`);
   },
   listEngineStatuses: (check = false) => requestJson(`/api/v1/engines/status?check=${check ? 'true' : 'false'}`),
+  getProviderCatalog: () => requestJson('/api/v1/providers/catalog'),
+  discoverProviderModels: (payload) =>
+    requestJson('/api/v1/providers/models/discover', { method: 'POST', body: JSON.stringify(payload) }),
   listConnections: () => requestJson('/api/v1/providers/connections'),
   createConnection: (payload) =>
     requestJson('/api/v1/providers/connections', { method: 'POST', body: JSON.stringify(payload) }),

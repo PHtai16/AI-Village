@@ -160,27 +160,44 @@ class CreateConnectionHttpRequest(BaseModel):
     account_ref: str | None = Field(default=None, max_length=128)
     endpoint_url: str | None = Field(default=None, max_length=512)
     default_model_id: str | None = Field(default=None, max_length=128)
+    enabled_models: list[str] = Field(default_factory=list, max_length=100)
     enabled: bool = True
     priority: int = Field(default=100, ge=0, le=10000)
     quota_scope_note: Literal["unknown", "project_shared", "account_shared", "connection_scoped"] = "unknown"
     env_var_name: str | None = Field(default=None, max_length=64)
     api_key: str | None = Field(default=None, max_length=512)
+    storage_mode: Literal["env_file", "memory_only"] = "env_file"
     approval_id: str | None = None
 
 
 class UpdateConnectionHttpRequest(BaseModel):
-    """HTTP payload for updating connection metadata, enabled state, or rotating ephemeral key."""
+    """HTTP payload for updating connection metadata, enabled state, or rotating key."""
 
     model_config = ConfigDict(extra="forbid")
 
     display_name: str | None = Field(default=None, max_length=120)
+    endpoint_url: str | None = Field(default=None, max_length=512)
     default_model_id: str | None = Field(default=None, max_length=128)
+    enabled_models: list[str] | None = Field(default=None, max_length=100)
     enabled: bool | None = None
     priority: int | None = Field(default=None, ge=0, le=10000)
     quota_scope_note: Literal["unknown", "project_shared", "account_shared", "connection_scoped"] | None = None
     env_var_name: str | None = Field(default=None, max_length=64)
     api_key: str | None = Field(default=None, max_length=512)
+    storage_mode: Literal["env_file", "memory_only"] = "env_file"
     approval_id: str | None = None
+
+
+class DiscoverModelsHttpRequest(BaseModel):
+    """HTTP payload requesting live model discovery against a provider's `/models` API."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_id: str = Field(min_length=1, max_length=64)
+    connection_id: str | None = Field(default=None, max_length=64)
+    endpoint_url: str | None = Field(default=None, max_length=512)
+    env_var_name: str | None = Field(default=None, max_length=64)
+    api_key: str | None = Field(default=None, max_length=512)
 
 
 class CompareArtifactsHttpRequest(BaseModel):

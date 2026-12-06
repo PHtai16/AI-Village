@@ -8,6 +8,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -73,11 +74,73 @@ def _default_import_checker(module_name: str) -> bool:
     return importlib.util.find_spec(module_name) is not None
 
 
+_ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
+_SAFE_BARE_ENV_VAL_RE = re.compile(r"^[A-Za-z0-9._:/+=-]+$")
+
+
 def _strip_matching_quotes(value: str) -> str:
     """Strip matching outer single or double quotes from a dotenv value."""
     if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
         return value[1:-1]
     return value
+
+
+def _format_dotenv_line(key: str, value: str) -> str:
+    """Format one KEY=VALUE line safely without multiline injection."""
+    if not _ENV_KEY_RE.fullmatch(key):
+        raise ValueError("env_var_name must match ^[A-Z][A-Z0-9_]{2,63}$.")
+    if any(ch in value for ch in ("\r", "\n", "\x00")):
+        raise ValueError("Secret value must be single-line without CR/LF or null characters.")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("Secret value must not be empty.")
+    if _SAFE_BARE_ENV_VAL_RE.fullmatch(cleaned):
+        return f"{key}={cleaned}"
+    if '"' not in cleaned:
+        return f'{key}="{cleaned}"'
+    if "'" not in cleaned:
+        return f"{key}='{cleaned}'"
+    raise ValueError("Secret value cannot contain both single and double quotes.")
+
+
+def upsert_dotenv_secret(env_path: Path, key: str, value: str) -> None:
+    """Atomically insert or update a single KEY=VALUE secret line in ``env_path`` without logging it."""
+    formatted_line = _format_dotenv_line(key.strip(), value)
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    existing_lines: list[str] = []
+    if env_path.is_file():
+        existing_lines = env_path.read_text(encoding="utf-8").splitlines()
+
+    new_lines: list[str] = []
+    replaced = False
+    target_key = key.strip()
+    for raw_line in existing_lines:
+        stripped = raw_line.strip()
+        if stripped and not stripped.startswith("#"):
+            candidate = stripped[len("export ") :].strip() if stripped.startswith("export ") else stripped
+            if "=" in candidate:
+                existing_key = candidate.split("=", 1)[0].strip()
+                if existing_key == target_key:
+                    if not replaced:
+                        new_lines.append(formatted_line)
+                        replaced = True
+                    continue
+        new_lines.append(raw_line)
+    if not replaced:
+        new_lines.append(formatted_line)
+
+    payload = "\n".join(new_lines) + "\n"
+    tmp_path = env_path.with_name(f".{env_path.name}.tmp-{os.getpid()}")
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(payload)
+        os.replace(tmp_path, env_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def load_dotenv_safe(

@@ -1318,21 +1318,27 @@ class ApplicationReadService:
             cred_status = report.credential_status if report is not None else "UNAVAILABLE"
             if conn.credential_ref is None:
                 masked_id = "not required" if cred_status == "NOT_REQUIRED" else "not configured"
+                storage_kind = "not_required"
             elif cred_status == "CONFIGURED":
                 masked_id = "configured (masked)"
+                storage_kind = "env_var" if conn.credential_ref.startswith("env:") else "memory_only"
             else:
                 masked_id = "missing (masked)"
+                storage_kind = "env_var" if conn.credential_ref.startswith("env:") else "memory_only"
             out.append(
                 ProviderConnectionSafeDTO(
                     connection_id=conn.connection_id,
                     provider_id=conn.provider_id,
                     adapter_id=report.adapter_id if report else conn.adapter_id,
                     display_name=conn.display_name,
+                    endpoint_url=conn.endpoint_url,
                     default_model_id=conn.default_model_id,
+                    enabled_models=list(conn.enabled_models),
                     enabled=conn.enabled,
                     priority=conn.priority,
                     quota_scope_note=conn.quota_scope_note,
                     credential_status=cred_status,
+                    storage_kind=storage_kind,
                     masked_identifier=masked_id,
                     healthy=report.healthy if report is not None else None,
                     detail=redact_secrets(report.detail) if report is not None else "Configured.",

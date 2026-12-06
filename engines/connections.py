@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 import os
+from pathlib import Path
 import re
 import threading
 from typing import Any, Literal, Mapping
@@ -47,6 +48,7 @@ class EngineConnectionRef(BaseModel):
     credential_ref: str | None = None
     endpoint_url: str | None = None
     default_model_id: str | None = None
+    enabled_models: list[str] = Field(default_factory=list, max_length=100)
     enabled: bool = True
     priority: int = Field(default=100, ge=0, le=10000)
     quota_scope_note: Literal[
@@ -87,6 +89,36 @@ class EngineConnectionRef(BaseModel):
             raise ValueError(f"{info.field_name} must not be blank when provided.")
         return cleaned
 
+    @field_validator("default_model_id")
+    @classmethod
+    def _validate_default_model_id(cls, value: str | None) -> str | None:
+        """Ensure optional default model identifier is clean and free of raw secrets."""
+        if value is None:
+            return None
+        cleaned = _ensure_not_raw_secret(value, "default_model_id")
+        if not cleaned:
+            return None
+        if len(cleaned) > 160 or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+            raise ValueError("default_model_id must be <= 160 chars without whitespace/control chars.")
+        return cleaned
+
+    @field_validator("enabled_models")
+    @classmethod
+    def _validate_enabled_models(cls, value: list[str]) -> list[str]:
+        """Deduplicate enabled model IDs and ensure none contain whitespace or raw secrets."""
+        cleaned_list: list[str] = []
+        seen: set[str] = set()
+        for raw in value:
+            cleaned = _ensure_not_raw_secret(str(raw), "enabled_models")
+            if not cleaned:
+                continue
+            if len(cleaned) > 160 or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+                raise ValueError("Each enabled_models entry must be <= 160 chars without whitespace/control chars.")
+            if cleaned not in seen:
+                seen.add(cleaned)
+                cleaned_list.append(cleaned)
+        return cleaned_list
+
     @field_validator("endpoint_url")
     @classmethod
     def _validate_safe_endpoint_url(cls, value: str | None) -> str | None:
@@ -118,6 +150,7 @@ class EngineConnectionRef(BaseModel):
             "project_ref": self.project_ref,
             "account_ref": self.account_ref,
             "default_model_id": self.default_model_id,
+            "enabled_models": list(self.enabled_models),
             "enabled": self.enabled,
             "priority": self.priority,
             "quota_scope_note": self.quota_scope_note,
@@ -186,12 +219,14 @@ class EnvCredentialResolver(CredentialResolver):
         *,
         ref_to_env: Mapping[str, str] | None = None,
         environ: Mapping[str, str] | None = None,
+        dotenv_path: Path | None = None,
     ) -> None:
-        """Initialize the resolver with explicit reference-to-env mappings.
+        """Initialize the resolver with explicit reference-to-env mappings and optional .env fallback.
 
         Args:
             ref_to_env: Mapping from opaque ``credential_ref`` strings to env variable names.
             environ: Optional mapping overriding ``os.environ`` for isolated testing.
+            dotenv_path: Optional ``.env`` file path consulted when ``environ`` lacks a key.
         """
         self._ref_to_env: dict[str, str] = {}
         if ref_to_env:
@@ -202,6 +237,38 @@ class EnvCredentialResolver(CredentialResolver):
                     )
                 self._ref_to_env[ref_key] = env_name
         self._environ: Mapping[str, str] = os.environ if environ is None else environ
+        self._dotenv_path: Path | None = dotenv_path
+
+    @staticmethod
+    def _read_dotenv_value(env_path: Path, target_key: str) -> str | None:
+        """Read a single unmasked variable value from a local ``.env`` file without mutating env."""
+        if not env_path.is_file():
+            return None
+        try:
+            content = env_path.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        found: str | None = None
+        for raw_line in content.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            if key.strip() != target_key:
+                continue
+            cleaned = val.strip()
+            if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {"'", '"'}:
+                quote_char = cleaned[0]
+                inner = cleaned[1:-1]
+                if quote_char == '"':
+                    inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+                cleaned = inner
+            found = cleaned
+        return found
 
     def _lookup_env_name(self, credential_ref: str) -> str | None:
         """Resolve the configured environment variable name for ``credential_ref``."""
@@ -233,11 +300,16 @@ class EnvCredentialResolver(CredentialResolver):
         return self.resolve_secret(credential_ref) is not None
 
     def resolve_secret(self, credential_ref: str) -> str | None:
-        """Read secret value from the configured backend mapping for adapter calls."""
+        """Read secret value from the configured backend mapping or fallback .env file."""
         env_name = self._lookup_env_name(credential_ref)
         if env_name is None:
             return None
-        return self._is_usable_secret(self._environ.get(env_name))
+        direct = self._is_usable_secret(self._environ.get(env_name))
+        if direct is not None:
+            return direct
+        if self._dotenv_path is not None:
+            return self._is_usable_secret(self._read_dotenv_value(self._dotenv_path, env_name))
+        return None
 
     def __repr__(self) -> str:
         """Return a safe representation concealing secret values."""

@@ -18,17 +18,22 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, Response, Up
 from PIL import Image, UnidentifiedImageError
 
 from api.auth import execute_governed_action, get_read_service, map_domain_exception
+from api.bootstrap import REPO_ROOT, resolve_dotenv_path
+from api.launcher import upsert_dotenv_secret
 from api.schemas import (
     BulkTrashHttpRequest,
     CompareArtifactsHttpRequest,
     CreateConnectionHttpRequest,
+    DiscoverModelsHttpRequest,
     TrashActionHttpRequest,
     UpdateConnectionHttpRequest,
     UpdateSettingsHttpRequest,
 )
 from core.contracts.identifiers import reject_secret_text
 from engines.antigravity.diagnostics import redact_secrets
-from engines.connections import CredentialResolver, EngineConnectionRef
+from engines.catalog import get_provider_catalog_entry, list_provider_catalog, suggest_env_var_name
+from engines.connections import CredentialResolver, EngineConnectionRef, EnvCredentialResolver
+from engines.providers.http_adapters import discover_provider_models
 from tools.office.deliverable_renderer import (
     CONTENT_TYPES_BY_EXT,
     SUPPORTED_EXPORT_FORMATS,
@@ -144,6 +149,43 @@ def _ensure_ephemeral_resolver(container: Any) -> EphemeralAwareCredentialResolv
     return wrapped
 
 
+def _attach_dotenv_path(container: Any, env_path: Path) -> None:
+    """Ensure EnvCredentialResolver fallback points to ``env_path`` for durable BYOK lookup."""
+    pm = container.provider_manager
+    cred = pm._credentials
+    if isinstance(cred, EphemeralAwareCredentialResolver):
+        cred = cred._base
+    if isinstance(cred, EnvCredentialResolver) and cred._dotenv_path is None:
+        cred._dotenv_path = env_path
+
+
+def _is_repo_dotenv(env_path: Path) -> bool:
+    try:
+        return env_path.resolve() == (REPO_ROOT / ".env").resolve()
+    except OSError:
+        return False
+
+
+def _normalize_model_selection(
+    default_model_id: str | None,
+    enabled_models: list[str] | None,
+) -> tuple[str | None, list[str]]:
+    """Deduplicate selected model IDs and keep default_model_id synchronized."""
+    cleaned_default = default_model_id.strip() if default_model_id and default_model_id.strip() else None
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw in enabled_models or ():
+        item = str(raw).strip()
+        if item and item not in seen:
+            seen.add(item)
+            deduped.append(item)
+    if cleaned_default is None and deduped:
+        cleaned_default = deduped[0]
+    elif cleaned_default is not None and deduped and cleaned_default not in seen:
+        deduped.insert(0, cleaned_default)
+    return cleaned_default, deduped
+
+
 def create_resources_vault_router(
     container_getter: Callable[[], Any],
     *,
@@ -188,6 +230,48 @@ def create_resources_vault_router(
         except Exception as exc:
             raise map_domain_exception(exc) from exc
 
+    @router.get("/providers/catalog")
+    def get_providers_catalog(request: Request) -> list[dict[str, Any]]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "connection.read", "providers:catalog")
+            return [entry.model_dump(mode="json") for entry in list_provider_catalog()]
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
+    @router.post("/providers/models/discover")
+    def discover_models_for_provider(body: DiscoverModelsHttpRequest, request: Request) -> dict[str, Any]:
+        c, auth = _ctx(request)
+        try:
+            get_read_service(c)._authorize_read(auth, "connection.read", f"providers:discover:{body.provider_id}")
+            resolved_key: str | None = body.api_key.strip() if body.api_key and body.api_key.strip() else None
+            resolved_endpoint = (
+                body.endpoint_url.strip() if body.endpoint_url and body.endpoint_url.strip() else None
+            )
+            env_path = resolve_dotenv_path(c.config)
+            _attach_dotenv_path(c, env_path)
+            resolver = c.provider_manager._credentials
+            if resolved_key is None and body.env_var_name and body.env_var_name.strip():
+                env_name = body.env_var_name.strip()
+                if not _ENV_NAME_RE.fullmatch(env_name):
+                    raise ValueError("env_var_name must match ^[A-Z][A-Z0-9_]{2,63}$.")
+                resolved_key = resolver.resolve_secret(f"env:{env_name}")
+            if body.connection_id and body.connection_id.strip():
+                conn = c.provider_manager.connections.get(body.connection_id.strip())
+                if conn is not None:
+                    if resolved_endpoint is None and conn.endpoint_url:
+                        resolved_endpoint = conn.endpoint_url
+                    if resolved_key is None and conn.credential_ref:
+                        resolved_key = resolver.resolve_secret(conn.credential_ref)
+            result = discover_provider_models(
+                body.provider_id,
+                endpoint_url=resolved_endpoint,
+                api_key=resolved_key,
+            )
+            return result.model_dump(mode="json")
+        except Exception as exc:
+            raise map_domain_exception(exc) from exc
+
     @router.get("/providers/connections")
     def list_connections(request: Request) -> list[dict[str, Any]]:
         c, auth = _ctx(request)
@@ -200,36 +284,70 @@ def create_resources_vault_router(
     def create_connection(body: CreateConnectionHttpRequest, request: Request) -> dict[str, Any]:
         c, auth = _ctx(request)
         try:
+            catalog_entry = get_provider_catalog_entry(body.provider_id)
+            norm_default_model, norm_enabled_models = _normalize_model_selection(
+                body.default_model_id,
+                body.enabled_models,
+            )
             cred_ref: str | None = None
-            if body.env_var_name:
-                if not _ENV_NAME_RE.fullmatch(body.env_var_name.strip()):
+            env_var_to_write: str | None = None
+            cleaned_api_key = body.api_key.strip() if body.api_key and body.api_key.strip() else None
+
+            if body.env_var_name and body.env_var_name.strip():
+                var_name = body.env_var_name.strip()
+                if not _ENV_NAME_RE.fullmatch(var_name):
                     raise ValueError("env_var_name must match ^[A-Z][A-Z0-9_]{2,63}$.")
-                cred_ref = f"env:{body.env_var_name.strip()}"
-            elif body.api_key:
-                cred_ref = f"byok_mem:{body.connection_id}"
+                cred_ref = f"env:{var_name}"
+                if cleaned_api_key is not None:
+                    env_var_to_write = var_name
+            elif cleaned_api_key is not None:
+                if body.storage_mode == "env_file":
+                    var_name = suggest_env_var_name(body.provider_id, body.connection_id)
+                    cred_ref = f"env:{var_name}"
+                    env_var_to_write = var_name
+                else:
+                    cred_ref = f"byok_mem:{body.connection_id}"
 
             params = {
                 "provider_id": body.provider_id,
                 "connection_id": body.connection_id,
                 "enabled": body.enabled,
                 "priority": body.priority,
-                "default_model_id": body.default_model_id,
+                "default_model_id": norm_default_model,
+                "enabled_models": norm_enabled_models,
                 "auth_configured": cred_ref is not None,
+                "storage_mode": body.storage_mode,
             }
 
             def _do_create() -> dict[str, Any]:
-                if body.api_key and cred_ref is not None:
+                env_path = resolve_dotenv_path(c.config)
+                if cleaned_api_key is not None and env_var_to_write is not None:
+                    upsert_dotenv_secret(env_path, env_var_to_write, cleaned_api_key)
+                    if _is_repo_dotenv(env_path):
+                        os.environ[env_var_to_write] = cleaned_api_key
+                    _attach_dotenv_path(c, env_path)
+                elif cleaned_api_key is not None and cred_ref is not None:
                     resolver = _ensure_ephemeral_resolver(c)
-                    resolver.put_ephemeral_secret(cred_ref, body.api_key)
+                    resolver.put_ephemeral_secret(cred_ref, cleaned_api_key)
+
+                resolved_adapter = body.adapter_id or (
+                    catalog_entry.default_adapter_id if catalog_entry else None
+                )
+                resolved_endpoint = (
+                    body.endpoint_url.strip()
+                    if body.endpoint_url and body.endpoint_url.strip()
+                    else (catalog_entry.default_endpoint_url if catalog_entry else None)
+                )
                 conn_ref = EngineConnectionRef(
                     connection_id=body.connection_id,
                     provider_id=body.provider_id,
-                    adapter_id=body.adapter_id,
+                    adapter_id=resolved_adapter,
                     display_name=body.display_name,
                     project_ref=body.project_ref,
                     account_ref=body.account_ref,
-                    endpoint_url=body.endpoint_url,
-                    default_model_id=body.default_model_id,
+                    endpoint_url=resolved_endpoint,
+                    default_model_id=norm_default_model,
+                    enabled_models=norm_enabled_models,
                     enabled=body.enabled,
                     priority=body.priority,
                     quota_scope_note=body.quota_scope_note,
@@ -267,33 +385,76 @@ def create_resources_vault_router(
             if existing is None or existing.provider_id != provider_id:
                 raise KeyError(f"Connection '{provider_id}/{connection_id}' not found.")
 
+            next_default_raw = (
+                body.default_model_id if body.default_model_id is not None else existing.default_model_id
+            )
+            next_enabled_raw = (
+                body.enabled_models if body.enabled_models is not None else list(existing.enabled_models)
+            )
+            norm_default_model, norm_enabled_models = _normalize_model_selection(
+                next_default_raw,
+                next_enabled_raw,
+            )
+
             cred_ref = existing.credential_ref
-            if body.env_var_name is not None:
-                if not _ENV_NAME_RE.fullmatch(body.env_var_name.strip()):
+            env_var_to_write: str | None = None
+            cleaned_api_key = body.api_key.strip() if body.api_key and body.api_key.strip() else None
+
+            if body.env_var_name is not None and body.env_var_name.strip():
+                var_name = body.env_var_name.strip()
+                if not _ENV_NAME_RE.fullmatch(var_name):
                     raise ValueError("env_var_name must match ^[A-Z][A-Z0-9_]{2,63}$.")
-                cred_ref = f"env:{body.env_var_name.strip()}"
-            elif body.api_key is not None:
-                cred_ref = f"byok_mem:{connection_id}"
+                cred_ref = f"env:{var_name}"
+                if cleaned_api_key is not None:
+                    env_var_to_write = var_name
+            elif cleaned_api_key is not None:
+                if body.storage_mode == "env_file":
+                    if existing.credential_ref and existing.credential_ref.startswith("env:"):
+                        var_name = existing.credential_ref.removeprefix("env:")
+                    else:
+                        var_name = suggest_env_var_name(provider_id, connection_id)
+                    cred_ref = f"env:{var_name}"
+                    env_var_to_write = var_name
+                else:
+                    cred_ref = f"byok_mem:{connection_id}"
 
             params = {
                 "provider_id": provider_id,
                 "connection_id": connection_id,
                 "enabled": body.enabled if body.enabled is not None else existing.enabled,
                 "priority": body.priority if body.priority is not None else existing.priority,
-                "default_model_id": body.default_model_id if body.default_model_id is not None else existing.default_model_id,
-                "auth_rotated": body.api_key is not None or body.env_var_name is not None,
+                "default_model_id": norm_default_model,
+                "enabled_models": norm_enabled_models,
+                "endpoint_url": (
+                    body.endpoint_url.strip()
+                    if body.endpoint_url is not None and body.endpoint_url.strip()
+                    else existing.endpoint_url
+                ),
+                "auth_rotated": cleaned_api_key is not None or (body.env_var_name is not None and bool(body.env_var_name.strip())),
+                "storage_mode": body.storage_mode,
             }
 
             def _do_update() -> dict[str, Any]:
-                if body.api_key is not None and cred_ref is not None:
+                env_path = resolve_dotenv_path(c.config)
+                if cleaned_api_key is not None and env_var_to_write is not None:
+                    upsert_dotenv_secret(env_path, env_var_to_write, cleaned_api_key)
+                    if _is_repo_dotenv(env_path):
+                        os.environ[env_var_to_write] = cleaned_api_key
+                    _attach_dotenv_path(c, env_path)
+                elif cleaned_api_key is not None and cred_ref is not None:
                     resolver = _ensure_ephemeral_resolver(c)
-                    resolver.put_ephemeral_secret(cred_ref, body.api_key)
+                    resolver.put_ephemeral_secret(cred_ref, cleaned_api_key)
+
                 updated = existing.model_copy(
                     update={
                         "display_name": body.display_name if body.display_name is not None else existing.display_name,
-                        "default_model_id": (
-                            body.default_model_id if body.default_model_id is not None else existing.default_model_id
+                        "endpoint_url": (
+                            body.endpoint_url.strip()
+                            if body.endpoint_url is not None and body.endpoint_url.strip()
+                            else existing.endpoint_url
                         ),
+                        "default_model_id": norm_default_model,
+                        "enabled_models": norm_enabled_models,
                         "enabled": body.enabled if body.enabled is not None else existing.enabled,
                         "priority": body.priority if body.priority is not None else existing.priority,
                         "quota_scope_note": (

@@ -51,6 +51,7 @@ from engines.contract import EngineAdapter
 from engines.provider_manager import ProviderManagementService
 from engines.providers.antigravity import AntigravityEngineAdapter
 from engines.providers.gemini import GoogleGeminiAdapter
+from engines.providers.http_adapters import build_default_http_adapters
 from engines.registry import EngineRegistry
 from storage.artifacts import ArtifactVaultService
 from storage.db import (
@@ -71,6 +72,17 @@ from tools.office.deliverable_renderer import render_deliverable_bytes
 from tools.registry_bootstrap import register_phase07_tools
 
 logger = logging.getLogger(__name__)
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def resolve_dotenv_path(config: ApplicationConfig) -> Path:
+    """Resolve the active ``.env`` file path while isolating non-repo test containers."""
+    try:
+        if config.runtime_dir.resolve() == (REPO_ROOT / ".runtime").resolve():
+            return (REPO_ROOT / ".env").resolve()
+    except OSError:
+        pass
+    return (config.runtime_dir / ".env").resolve()
 
 
 @dataclass(frozen=True)
@@ -301,7 +313,9 @@ def build_application_container(
         except Exception:
             return None
 
-    cred_resolver = ovr.credential_resolver or EnvCredentialResolver()
+    cred_resolver = ovr.credential_resolver or EnvCredentialResolver(
+        dotenv_path=resolve_dotenv_path(config)
+    )
     engine_registry = ovr.engine_registry or EngineRegistry()
     if ovr.engine_registry is None:
         if engine_registry.get_adapter("antigravity_cli") is None:
@@ -309,7 +323,7 @@ def build_application_container(
                 AntigravityEngineAdapter(skill_bridge=shared_skill_bridge),
                 set_default_for_provider=True,
             )
-        if engine_registry.get_adapter("google_gemini_api") is None:
+        if engine_registry.get_adapter("gemini_api") is None:
             engine_registry.register_adapter(
                 GoogleGeminiAdapter(
                     credential_resolver=cred_resolver,
@@ -317,6 +331,12 @@ def build_application_container(
                 ),
                 set_default_for_provider=True,
             )
+        for http_adapter in build_default_http_adapters(
+            credential_resolver=cred_resolver,
+            skill_markdown_resolver=_read_approved_skill_markdown,
+        ):
+            if engine_registry.get_adapter(http_adapter.adapter_id) is None:
+                engine_registry.register_adapter(http_adapter, set_default_for_provider=True)
     for extra in ovr.extra_adapters:
         engine_registry.register_adapter(extra, set_default_for_provider=True)
 
