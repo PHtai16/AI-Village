@@ -96,6 +96,16 @@ class PermissionManager:
             )
         return decision.model_copy(update={"audit_event_id": audit_ev.event_id})
 
+    def evaluate_read_and_audit_denials(self, request: PolicyRequest) -> PolicyDecision:
+        """Evaluate read requests fail-closed; persist audit events for denials, approvals, and non-read actions."""
+        if not request.action.endswith(".read"):
+            return self.evaluate_and_audit(request)
+        decision = self._evaluator.evaluate(request)
+        if decision.decision != "ALLOW":
+            return self.evaluate_and_audit(request)
+        # shortcut: skip append-only ALLOW rows for *.read endpoints to prevent unbounded events bloat
+        return decision
+
     def dispatch_protected_action(
         self,
         request: PolicyRequest,

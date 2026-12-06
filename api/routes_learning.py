@@ -189,6 +189,7 @@ def execute_campaign_task_via_coordinator(
         "campaign_task_id": task_item.campaign_task_id,
         "capability_id": task_item.capability_id,
         "learning_stage": task_item.stage,
+        "execution_evidence_mode": task_item.execution_evidence_mode,
     }
     if task_item.skill_id:
         meta["requested_skills"] = [task_item.skill_id]
@@ -381,14 +382,22 @@ def create_learning_router(
         c, auth = _ctx(request)
         try:
             get_read_service(c)._authorize_read(auth, "task.create", "learning:campaign:create")
-            raw_limits = body.get("limits")
-            limits = CampaignLimits.model_validate(raw_limits) if isinstance(raw_limits, dict) else CampaignLimits(
-                max_tasks_per_wave=int(body.get("max_tasks_per_wave", 6)),
-                max_retries_per_task=int(body.get("max_retries_per_task", 1)),
-                max_consecutive_failures=int(body.get("max_consecutive_failures", 2)),
-                step_timeout_seconds=float(body.get("step_timeout_seconds", 600.0)),
-                max_tokens_per_wave=(int(body["max_tokens_per_wave"]) if body.get("max_tokens_per_wave") is not None else None),
-                max_failure_rate=float(body.get("max_failure_rate", 0.6)),
+            nested_limits = body.get("limits") if isinstance(body.get("limits"), dict) else {}
+
+            def _lim(key: str, default: Any) -> Any:
+                return body[key] if body.get(key) is not None else nested_limits.get(key, default)
+
+            limits = CampaignLimits(
+                max_tasks_per_wave=int(_lim("max_tasks_per_wave", 6)),
+                max_retries_per_task=int(_lim("max_retries_per_task", 1)),
+                max_consecutive_failures=int(_lim("max_consecutive_failures", 2)),
+                step_timeout_seconds=float(_lim("step_timeout_seconds", 600.0)),
+                max_tokens_per_wave=(
+                    int(_lim("max_tokens_per_wave", None))
+                    if _lim("max_tokens_per_wave", None) is not None
+                    else None
+                ),
+                max_failure_rate=float(_lim("max_failure_rate", 0.6)),
             )
             depts = [str(d).strip() for d in (body.get("target_departments") or []) if str(d).strip()]
             cap_ids = [str(x).strip() for x in (body.get("target_capability_ids") or []) if str(x).strip()]

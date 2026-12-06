@@ -1831,6 +1831,14 @@ class ApplicationCoordinator:
         latest_r = self._runs.get_run(run_id)
         if self._experience_capture_hook is not None and latest_t is not None:
             try:
+                raw_ev_mode = (
+                    str(request.metadata.get("execution_evidence_mode") or "").strip()
+                    if isinstance(request.metadata, dict)
+                    else ""
+                )
+                hook_kwargs: dict[str, Any] = {}
+                if raw_ev_mode in {"single_turn_synthesis", "tool_grounded"}:
+                    hook_kwargs["execution_evidence_mode"] = raw_ev_mode
                 self._experience_capture_hook(
                     task_id=task_id,
                     run_id=run_id,
@@ -1861,6 +1869,7 @@ class ApplicationCoordinator:
                     error_message=error_message,
                     auth_context=auth_context,
                     timestamp=self._next_ts(floor=cleanup_ts),
+                    **hook_kwargs,
                 )
             except Exception as exc:
                 logger.warning("Non-fatal experience capture error for task '%s': %s", task_id, exc)

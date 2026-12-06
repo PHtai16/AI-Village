@@ -260,15 +260,18 @@ class ApplicationReadService:
         self._checked_engines: dict[str, tuple[Any, datetime]] = {}
 
     def _authorize_read(self, auth_context: Any, action: str, resource: str, *, task_id: str | None = None) -> None:
-        decision = self._pm.evaluate_and_audit(
-            PolicyRequest(
-                auth_context=auth_context,
-                action=action,
-                resource=resource,
-                task_id=task_id,
-                timestamp=datetime.now(timezone.utc),
-                correlation_id=f"read-{resource}",
-            )
+        req = PolicyRequest(
+            auth_context=auth_context,
+            action=action,
+            resource=resource,
+            task_id=task_id,
+            timestamp=datetime.now(timezone.utc),
+            correlation_id=f"read-{resource}",
+        )
+        decision = (
+            self._pm.evaluate_read_and_audit_denials(req)
+            if hasattr(self._pm, "evaluate_read_and_audit_denials")
+            else self._pm.evaluate_and_audit(req)
         )
         if decision.decision != "ALLOW":
             raise PermissionDeniedError(decision)
@@ -763,15 +766,29 @@ class ApplicationReadService:
     ) -> TaskTimelineDTO:
         """Query global or filtered Activity Timeline directly from EventJournal."""
         self._authorize_read(auth_context, "task.read", f"timeline:{task_id or 'global'}", task_id=task_id)
-        entries = self._journal.read_entries(
-            task_id=task_id,
-            run_id=run_id,
-            event_type=event_type,  # type: ignore[arg-type]
-            after_sequence=after_sequence if after_sequence > 0 else None,
-            limit=None if actor_id else limit,
-        )
+        fetch_latest = after_sequence <= 0 and actor_id is None
+        try:
+            entries = self._journal.read_entries(
+                task_id=task_id,
+                run_id=run_id,
+                event_type=event_type,  # type: ignore[arg-type]
+                after_sequence=after_sequence if after_sequence > 0 else None,
+                limit=None if actor_id else limit,
+                latest=fetch_latest,
+            )
+        except TypeError:
+            entries = self._journal.read_entries(
+                task_id=task_id,
+                run_id=run_id,
+                event_type=event_type,  # type: ignore[arg-type]
+                after_sequence=after_sequence if after_sequence > 0 else None,
+                limit=None if (actor_id or after_sequence <= 0) else limit,
+            )
+            if after_sequence <= 0 and actor_id is None:
+                entries = entries[-limit:]
         if actor_id is not None:
-            entries = [entry for entry in entries if entry.event.actor_id == actor_id][:limit]
+            matched = [entry for entry in entries if entry.event.actor_id == actor_id]
+            entries = matched[-limit:] if after_sequence <= 0 else matched[:limit]
         timeline = project_activity_timeline(entries)
         return TaskTimelineDTO(
             task_id=task_id or "task_00000000",
@@ -1607,9 +1624,17 @@ class ApplicationReadService:
         artifacts = self._artifact_vault.list_artifacts(auth_context=auth_context, timestamp=now_ts)
         recent_deliveries = [self._artifact_to_detail_dto(a) for a in reversed(artifacts[-8:])]
 
-        all_entries = self._journal.read_entries(limit=25)
+        try:
+            all_entries = self._journal.read_entries(limit=25, latest=True)
+        except TypeError:
+            all_entries = self._journal.read_entries()[-25:]
         recent_timeline = project_activity_timeline(all_entries).entries
-        latest_seq = self._journal.latest_sequence() if hasattr(self._journal, "latest_sequence") else (all_entries[-1].sequence_number if all_entries else 0)
+        if hasattr(self._journal, "get_max_sequence"):
+            latest_seq = int(self._journal.get_max_sequence())
+        elif hasattr(self._journal, "latest_sequence"):
+            latest_seq = int(self._journal.latest_sequence())
+        else:
+            latest_seq = all_entries[-1].sequence_number if all_entries else 0
         res_snap = self.get_system_resource_usage(auth_context)
 
         return MissionControlOverviewDTO(

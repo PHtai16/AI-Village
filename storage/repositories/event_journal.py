@@ -405,6 +405,7 @@ class SQLiteEventJournal:
         event_type: str | None = None,
         after_sequence: int | None = None,
         limit: int | None = None,
+        latest: bool = False,
     ) -> list[JournalEntry]:
         """Execute parameterized query over ``events`` ordered strictly by ``sequence_number``."""
         clauses: list[str] = []
@@ -434,14 +435,17 @@ class SQLiteEventJournal:
         if limit is not None:
             params.append(limit)
 
+        order_dir = "DESC" if (latest and limit is not None) else "ASC"
         query = (
             "SELECT sequence_number, event_id, timestamp, event_type, source, "
             "task_id, run_id, session_id, actor_id, provider_id, "
             "connection_id, model_id, artifact_id, evidence_id, "
             "correlation_id, redacted_payload_json, batch_id "
-            f"FROM events {where_sql}ORDER BY sequence_number ASC {limit_sql};"
+            f"FROM events {where_sql}ORDER BY sequence_number {order_dir} {limit_sql};"
         )
         rows = conn.execute(query, tuple(params)).fetchall()
+        if latest and limit is not None:
+            rows = list(reversed(rows))
         return [_row_to_entry(row) for row in rows]
 
     def read_entries(
@@ -454,6 +458,7 @@ class SQLiteEventJournal:
         event_type: str | None = None,
         after_sequence: int | None = None,
         limit: int | None = None,
+        latest: bool = False,
     ) -> list[JournalEntry]:
         """Return ordered entries matching filters directly from SQLite."""
         if after_sequence is not None and after_sequence < 0:
@@ -474,6 +479,7 @@ class SQLiteEventJournal:
                     event_type=event_type,
                     after_sequence=after_sequence,
                     limit=limit,
+                    latest=latest,
                 )
             if self._memory_conn is not None:
                 return self._read_entries_on_conn(
@@ -485,6 +491,7 @@ class SQLiteEventJournal:
                     event_type=event_type,
                     after_sequence=after_sequence,
                     limit=limit,
+                    latest=latest,
                 )
             with sqlite_connection(self._config) as conn:
                 return self._read_entries_on_conn(
@@ -496,6 +503,7 @@ class SQLiteEventJournal:
                     event_type=event_type,
                     after_sequence=after_sequence,
                     limit=limit,
+                    latest=latest,
                 )
 
     def get_by_event_id(self, event_id: str) -> JournalEntry | None:
